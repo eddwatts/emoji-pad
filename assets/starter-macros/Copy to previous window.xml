@@ -1,0 +1,16 @@
+<macro>
+  <down key="CTRL" />
+  <delay ms="30" />
+  <tap key="C" ms="50" />
+  <up key="CTRL" />
+  <delay ms="150" />
+  <down key="ALT" />
+  <delay ms="30" />
+  <tap key="TAB" ms="50" />
+  <up key="ALT" />
+  <delay ms="400" />
+  <down key="CTRL" />
+  <delay ms="30" />
+  <tap key="V" ms="50" />
+  <up key="CTRL" />
+</macro>

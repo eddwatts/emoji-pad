@@ -1,0 +1,7 @@
+<macro>
+  <prompt var="count" default="3" />
+  <repeat count="$count">
+    <tap key="DOWN" ms="40" />
+    <delay ms="100" />
+  </repeat>
+</macro>

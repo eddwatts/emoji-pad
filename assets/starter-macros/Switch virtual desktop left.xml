@@ -1,0 +1,8 @@
+<macro>
+  <down key="WIN" />
+  <down key="CTRL" />
+  <delay ms="30" />
+  <tap key="LEFT" ms="50" />
+  <up key="CTRL" />
+  <up key="WIN" />
+</macro>

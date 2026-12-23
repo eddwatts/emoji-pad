@@ -1,0 +1,57 @@
+# Rust (retain Cargo.lock for reproducible application builds)
+target/
+/bin/
+**/target/
+# PlatformIO / generated firmware
+.pio/
+.pioenvs/
+.piolibdeps/
+/firmware-source/releases/
+/firmware-source/tests/test_cdc
+/firmware-source/tests/test_deck
+/firmware-source/tests/test_deck_swipe
+/firmware-source/tests/test_deck_view
+/firmware-source/tests/test_identity
+/firmware-source/tests/test_macro
+/firmware-source/tests/test_resistive
+/firmware-source/tests/test_telemetry
+*.epfw
+*.epfactory
+# Windows and Python build outputs
+/installer/payload/
+/installer/output/
+/sensor-service/modules/
+/sensor-service/EmojiPadSensorService.exe
+.venv/
+__pycache__/
+*.py[cod]
+*.exe
+*.dll
+*.pdb
+*.elf
+*.map
+*.bin
+# Local state, logs, measurements and backups
+*.log
+*.tmp
+*.bak
+*.previous
+/resources-*.csv
+actions-v3.json
+obs-v4.json
+obs-v3.json
+deck-v5/
+deck-v5-*.bak/
+firmware-logs/
+imported-profiles/
+rollback.json
+service-switch.json
+firmware-result-ack-v1.txt
+.env
+.env.*
+!.env.example
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,6 @@
+<macro>
+  <down key="WIN" />
+  <delay ms="30" />
+  <tap key="E" ms="50" />
+  <up key="WIN" />
+</macro>

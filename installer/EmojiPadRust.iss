@@ -1,0 +1,359 @@
+#define AppVersion "0.11.9"
+#define PawnHash "1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032"
+
+[Setup]
+; Keep the Rust installer GUID stable for upgrades.
+AppId={{52C883F4-C65A-4FB4-8E2B-8CF16B1747FB}
+AppName=EmojiPad
+AppVersion={#AppVersion}
+AppPublisher=EmojiPad
+DefaultDirName={autopf}\EmojiPad Rust
+DisableDirPage=yes
+DefaultGroupName=EmojiPad Rust
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+MinVersion=10.0.17763
+SetupIconFile=..\assets\EmojiPad.ico
+UninstallDisplayIcon={app}\setup\EmojiPad.ico
+OutputDir=output
+OutputBaseFilename=EmojiPad-Rust-Setup-{#AppVersion}-win-x64
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+; Never terminate a tray/helper during firmware maintenance.
+CloseApplications=no
+RestartApplications=no
+UsePreviousAppDir=no
+UsePreviousSetupType=yes
+UsePreviousTasks=yes
+SetupMutex=Global\EmojiPadRustInstaller_v1
+DisableWelcomePage=no
+SetupLogging=yes
+UninstallLogging=yes
+
+[Types]
+Name: "full"; Description: "Full EmojiPad (Studio, tray and sensor service)"
+Name: "serviceonly"; Description: "Sensor service only (PC Stats display / Mini-IPMI)"
+
+[Components]
+Name: "sensor"; Description: "EmojiPad Sensor Service"; Types: full serviceonly; Flags: fixed
+Name: "desktop"; Description: "Studio, tray and firmware maintenance"; Types: full; Flags: fixed
+
+[Tasks]
+Name: "autostart"; Description: "Start EmojiPad tray when users sign in"; GroupDescription: "Startup:"; Components: desktop
+Name: "pawnio"; Description: "Enable CPU temperature using official signed PawnIO driver (optional)"; GroupDescription: "Hardware monitoring:"
+
+[Files]
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "Manage-Install.ps1"; Flags: dontcopy
+Source: "payload\ThirdParty\PawnIO_setup.exe"; Flags: dontcopy
+Source: "payload\App\EmojiPadTray.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: desktop
+Source: "payload\App\EmojiPadStudio.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: desktop
+Source: "payload\App\*.ico"; DestDir: "{app}"; Flags: ignoreversion; Components: desktop
+Source: "payload\App\Updater\EmojiPadVerifiedFlash.exe"; DestDir: "{app}\Updater"; Flags: ignoreversion; Components: desktop
+Source: "payload\App\Firmware\EmojiPad-JC4827W543C.epfactory"; DestDir: "{app}\Firmware"; Flags: ignoreversion; Components: desktop
+Source: "payload\App\Firmware\EmojiPad-JC4827W543R.epfactory"; DestDir: "{app}\Firmware"; Flags: ignoreversion; Components: desktop
+Source: "payload\App\Firmware\EmojiPad-JC4827W543R.epfw"; DestDir: "{app}\Firmware"; Flags: ignoreversion; Components: desktop
+Source: "payload\App\Firmware\EmojiPad-JC4827W543C.epfw"; DestDir: "{app}\Firmware"; Flags: ignoreversion; Components: desktop
+Source: "payload\App\Firmware\version.txt"; DestDir: "{app}\Firmware"; Flags: ignoreversion; Components: desktop
+Source: "..\README_STAGE10E_FACTORY.md"; DestDir: "{app}\setup"; Flags: ignoreversion; Components: desktop
+; Staging files, not the running LocalSystem executable.
+Source: "payload\SensorService\*"; DestDir: "{app}\setup\SensorService"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "Manage-Install.ps1"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "..\assets\EmojiPad.ico"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "..\README_STAGE11F_INSTALLER_UPDATES.md"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "..\README_STAGE11G_NUMERIC_FIRMWARE.md"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "..\README_STAGE11J_MAINTENANCE_ACK.md"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "..\README_STAGE11I_RELEASE_NAMING.md"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "..\README_STAGE11H_RELEASE_HARDENING.md"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "..\README_STAGE10D_INSTALLER.md"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "THIRD_PARTY.md"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "LGPL-2.1.txt"; DestDir: "{app}\setup"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{commonstartup}\EmojiPad Tray.lnk"; Tasks: not autostart; Components: desktop
+
+[Icons]
+Name: "{group}\EmojiPad Studio"; Filename: "{app}\EmojiPadStudio.exe"; WorkingDir: "{app}"; Components: desktop
+Name: "{group}\EmojiPad Tray"; Filename: "{app}\EmojiPadTray.exe"; WorkingDir: "{app}"; Components: desktop
+Name: "{group}\Installation and update guide"; Filename: "{app}\setup\README_STAGE11J_MAINTENANCE_ACK.md"
+Name: "{commonstartup}\EmojiPad Tray"; Filename: "{app}\EmojiPadTray.exe"; WorkingDir: "{app}"; Tasks: autostart; Components: desktop
+
+[Run]
+Filename: "{app}\EmojiPadTray.exe"; Description: "Start EmojiPad tray"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser; Components: desktop; Tasks: autostart
+
+[Code]
+var
+  PawnRestart: Boolean;
+  ManagerError, ManagerTail, ManagerDetail: String;
+  InstalledVersion: String;
+  ExistingFull: Boolean;
+  DowngradeConfirmed: Boolean;
+
+{ Numeric release comparison, not lexicographic. Reject unexpected formats. }
+function VersionNumber(const Value: String): Int64;
+var
+  I, Part, Digits, Dots: Integer;
+  N: Int64;
+begin
+  Result := -1;
+  Part := 0; Digits := 0; Dots := 0; N := 0;
+  for I := 1 to Length(Value) do
+  begin
+    if Value[I] = '.' then
+    begin
+      if (Digits = 0) or (Dots >= 3) then exit;
+      N := N * 1000 + Part;
+      Part := 0; Digits := 0; Dots := Dots + 1;
+    end
+    else
+    begin
+      if (Value[I] < '0') or (Value[I] > '9') or (Digits >= 3) then exit;
+      Part := Part * 10 + Ord(Value[I]) - Ord('0');
+      Digits := Digits + 1;
+    end;
+  end;
+  if (Dots >= 2) and (Digits > 0) then
+  begin
+    Result := N * 1000 + Part;
+    if Dots = 2 then Result := Result * 1000;
+  end;
+end;
+
+procedure InitializeWizard();
+var
+  Prior, Current: Int64;
+  Description: String;
+begin
+  InstalledVersion := '';
+  RegQueryStringValue(HKLM64,
+    'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{52C883F4-C65A-4FB4-8E2B-8CF16B1747FB}_is1',
+    'DisplayVersion', InstalledVersion);
+  ExistingFull := FileExists(ExpandConstant('{autopf}\EmojiPad Rust\EmojiPadStudio.exe')) or
+    FileExists(ExpandConstant('{autopf}\EmojiPad Rust\EmojiPadTray.exe')) or
+    FileExists(ExpandConstant('{autopf}\EmojiPad Rust\EmojiPadRustStudio.exe')) or
+    FileExists(ExpandConstant('{autopf}\EmojiPad Rust\EmojiPadRustTrayPreview.exe'));
+  Prior := VersionNumber(InstalledVersion);
+  Current := VersionNumber('{#AppVersion}');
+  if InstalledVersion = '' then Description := 'Install EmojiPad'
+  else if Prior < 0 then Description := 'Review existing EmojiPad installation'
+  else if Prior < Current then Description := 'Update EmojiPad'
+  else if Prior = Current then Description := 'Repair / reinstall EmojiPad'
+  else Description := 'Downgrade EmojiPad';
+  WizardForm.WelcomeLabel1.Caption := Description;
+  if InstalledVersion <> '' then
+    WizardForm.WelcomeLabel2.Caption := 'Installed version: ' + InstalledVersion + #13#10 +
+      'Installer version: {#AppVersion}' + #13#10#13#10 +
+      'Your saved decks and settings will be retained. The service is replaced safely if necessary.';
+end;
+
+{ Shared by install, upgrade and uninstall. Inno 7 changed Exec's WOW64
+  redirection behaviour; its native-directory API explicitly selects System32.
+  For 6.3+ the old Exec behaviour already honours 64-bit install mode. }
+procedure ManagerLog(const S: String; const Error, FirstLine: Boolean);
+begin
+  if FirstLine then Log('EmojiPad PowerShell output:');
+  if Error then Log('PowerShell capture error: ' + S)
+  else Log(S);
+  if Pos('EMOJIPAD_ERROR: ', S) = 1 then
+    ManagerError := Copy(S, Length('EMOJIPAD_ERROR: ') + 1, 1200);
+  ManagerTail := ManagerTail + #13#10 + S;
+  if Length(ManagerTail) > 1200 then
+    ManagerTail := Copy(ManagerTail, Length(ManagerTail) - 1199, 1200);
+end;
+
+function Manager(const Script, Params: String; var ExitCode: Integer): Boolean;
+var
+  ShellPath, Arguments: String;
+begin
+  ManagerError := '';
+  ManagerTail := '';
+  ManagerDetail := '';
+  ExitCode := -1;
+  Result := False;
+  ShellPath := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Arguments := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + Script + '" ' + Params;
+  Log('EmojiPad PowerShell executable: ' + ShellPath);
+  Log('EmojiPad PowerShell arguments: ' + Arguments);
+  try
+#if Ver >= EncodeVer(7,0,0,0)
+    Log('Using Inno Setup 7 native system directory launcher.');
+    Result := ExecAndLogOutputWithNativeSysDir(ShellPath, Arguments,
+      ExpandConstant('{sys}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode, @ManagerLog);
+#else
+    Log('Using Inno Setup 6 64-bit install-mode launcher.');
+    Result := ExecAndLogOutput(ShellPath, Arguments,
+      ExpandConstant('{sys}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode, @ManagerLog);
+#endif
+  except
+    ManagerDetail := 'Could not execute or capture PowerShell: ' + GetExceptionMessage;
+    Log(ManagerDetail);
+    exit;
+  end;
+  if not Result then
+    ManagerDetail := 'PowerShell launch failed (' + IntToStr(ExitCode) + '): ' + SysErrorMessage(ExitCode)
+  else
+  begin
+    ManagerDetail := 'PowerShell exit code: ' + IntToStr(ExitCode);
+    if (ExitCode <> 0) then
+    begin
+      if ManagerError <> '' then ManagerDetail := ManagerDetail + #13#10 + ManagerError
+      else ManagerDetail := ManagerDetail + ManagerTail;
+    end;
+  end;
+  Log(ManagerDetail);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if ExistingFull and not WizardIsComponentSelected('desktop') then
+  begin
+    Result := 'This PC already has the full suite. Select Full EmojiPad to update it. To switch to service-only, uninstall the full suite first (your saved data is kept).';
+    exit;
+  end;
+  if (InstalledVersion <> '') and (VersionNumber(InstalledVersion) < 0) then
+  begin
+    Result := 'The existing installed version could not be verified. Do not replace it blindly.';
+    exit;
+  end;
+  if (VersionNumber(InstalledVersion) > VersionNumber('{#AppVersion}')) and not DowngradeConfirmed then
+  begin
+    if WizardSilent or (SuppressibleMsgBox('A newer EmojiPad version is installed. Older versions may not understand your saved decks. Continue with this downgrade?', mbConfirmation, MB_YESNO, IDNO) <> IDYES) then
+    begin
+      Result := 'Downgrade not approved. No changes made.';
+      exit;
+    end;
+    DowngradeConfirmed := True;
+  end;
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf}\EmojiPad Rust')) <> 0 then
+  begin
+    Result := 'EmojiPad requires its protected Program Files folder. Custom installation paths are unsupported.';
+    exit;
+  end;
+  ExtractTemporaryFile('Manage-Install.ps1');
+  if not Manager(ExpandConstant('{tmp}\Manage-Install.ps1'), '-Mode Preflight', Code) then
+  begin
+    Result := 'Could not run the EmojiPad installation preflight.' + #13#10 + ManagerDetail;
+    exit;
+  end;
+  if Code = 0 then exit;
+  { Request a close only when preflight specifically identifies open apps. }
+  if not WizardSilent and (Pos('Save work and close both EmojiPad trays', ManagerDetail) > 0) then
+  begin
+    if SuppressibleMsgBox('EmojiPad is open. Setup can request a normal close of the installed apps. Finish firmware maintenance and save your work first. Request closure now?', mbConfirmation, MB_YESNO, IDNO) = IDYES then
+    begin
+      if not Manager(ExpandConstant('{tmp}\Manage-Install.ps1'), '-Mode CloseApps', Code) then
+        Log('Graceful close request could not run; preflight will check again.')
+      else if Code <> 0 then Log('Graceful close not completed; preflight will check again.');
+      if Manager(ExpandConstant('{tmp}\Manage-Install.ps1'), '-Mode Preflight', Code) then
+        if Code = 0 then exit;
+    end;
+  end;
+  Result := 'Preflight refused the install.' + #13#10 + ManagerDetail;
+end;
+
+function PawnMode(): String;
+var
+  Code: Integer;
+  FileName: String;
+begin
+  Result := 'native';
+  if not WizardIsTaskSelected('pawnio') then exit;
+  { Never upgrade/downgrade/remove a shared already-installed driver. }
+  if FileExists(ExpandConstant('{autopf}\PawnIO\PawnIOLib.dll')) or
+    RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\PawnIO') then
+  begin
+    Result := 'auto';
+    exit;
+  end;
+  ExtractTemporaryFile('PawnIO_setup.exe');
+  FileName := ExpandConstant('{tmp}\PawnIO_setup.exe');
+  if CompareText(GetSHA256OfFile(FileName), '{#PawnHash}') <> 0 then
+  begin
+    SuppressibleMsgBox('PawnIO installer verification failed. EmojiPad will continue in driver-free mode.', mbError, MB_OK, IDOK);
+    exit;
+  end;
+  WizardForm.StatusLabel.Caption := 'Installing optional official PawnIO driver...';
+  if not Exec(FileName, '-install -silent', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    SuppressibleMsgBox('PawnIO could not start. Continuing with driver-free telemetry.', mbInformation, MB_OK, IDOK);
+    exit;
+  end;
+  if (Code = 0) or (Code = 3010) then
+  begin
+    PawnRestart := Code = 3010;
+    if PawnRestart or FileExists(ExpandConstant('{autopf}\PawnIO\PawnIOLib.dll')) then
+    begin
+      Result := 'auto';
+      exit;
+    end;
+  end;
+  Log('PawnIO optional installation not confirmed; exit code ' + IntToStr(Code));
+  SuppressibleMsgBox('PawnIO installation was not confirmed. EmojiPad will continue with driver-free telemetry; CPU temperature may be unavailable.', mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  CpuMode: String;
+  Code: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    CpuMode := PawnMode();
+    WizardForm.StatusLabel.Caption := 'Configuring and checking the EmojiPad sensor service...';
+    if not Manager(ExpandConstant('{app}\setup\Manage-Install.ps1'), '-Mode Install -CpuMode ' + CpuMode, Code) then
+      RaiseException('Could not start sensor service setup. Installation incomplete; no automatic retry.' + #13#10 + ManagerDetail)
+    else if Code <> 0 then
+      RaiseException('Sensor service setup failed. The previous service path was retained/restored where possible. See the installation guide and service logs before retrying.' + #13#10 + ManagerDetail);
+    { Retire the obsolete staging copy, not the rollback slot. }
+    if FileExists(ExpandConstant('{app}\setup\SensorService\EmojiPadRustSensorService.exe')) then
+      if not DeleteFile(ExpandConstant('{app}\setup\SensorService\EmojiPadRustSensorService.exe')) then
+        Log('Old staged service executable could not be removed.');
+    { Only retire exact former desktop files after successful service configuration. }
+    if WizardIsComponentSelected('desktop') then
+    begin
+      if FileExists(ExpandConstant('{app}\EmojiPadRustTrayPreview.exe')) then
+        if not DeleteFile(ExpandConstant('{app}\EmojiPadRustTrayPreview.exe')) then
+          Log('Old tray executable could not be removed.');
+      if FileExists(ExpandConstant('{app}\EmojiPadRustStudio.exe')) then
+        if not DeleteFile(ExpandConstant('{app}\EmojiPadRustStudio.exe')) then
+          Log('Old Studio executable could not be removed.');
+      if FileExists(ExpandConstant('{commonstartup}\EmojiPad Rust Tray.lnk')) then
+        if not DeleteFile(ExpandConstant('{commonstartup}\EmojiPad Rust Tray.lnk')) then
+          Log('Old startup shortcut could not be removed.');
+    end;
+  end;
+end;
+
+function NeedRestart(): Boolean;
+begin
+  Result := PawnRestart;
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Manager(ExpandConstant('{app}\setup\Manage-Install.ps1'), '-Mode UninstallPreflight', Code);
+  if Result then Result := Code = 0;
+  if not Result then
+    SuppressibleMsgBox('Uninstall preflight refused.' + #13#10 + ManagerDetail, mbError, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if not Manager(ExpandConstant('{app}\setup\Manage-Install.ps1'), '-Mode Uninstall', Code) then
+      RaiseException('Could not run the service removal step. Uninstall stopped.' + #13#10 + ManagerDetail)
+    else if Code <> 0 then
+      RaiseException('Service removal refused. Uninstall stopped.' + #13#10 + ManagerDetail);
+  end;
+end;

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "serial": "0123456789AB",
+  "emoji": true,
+  "bindings": [
+    {
+      "page": 1,
+      "id": 1,
+      "label": "TEST ONLY - replace with existing host-only text button ID",
+      "action": {
+        "type": "host_macro",
+        "steps": [
+          {"type":"var","var":"n","op":"set","value":0},
+          {"type":"repeat","count":3,"steps":[
+            {"type":"var","var":"n","op":"add","value":1},
+            {"type":"if","condition":{"var":"n","op":"ge","value":1},"then":[{"type":"text","value":"Hello! "}],"else":[]},
+            {"type":"delay","ms":250}
+          ]}
+        ]
+      }
+    }
+  ]
+}

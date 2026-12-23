@@ -1,0 +1,6 @@
+<macro>
+  <down key="CTRL" />
+  <delay ms="30" />
+  <tap key="F" ms="50" />
+  <up key="CTRL" />
+</macro>

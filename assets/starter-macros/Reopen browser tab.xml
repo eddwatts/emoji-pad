@@ -1,0 +1,8 @@
+<macro>
+  <down key="CTRL" />
+  <down key="SHIFT" />
+  <delay ms="30" />
+  <tap key="T" ms="50" />
+  <up key="SHIFT" />
+  <up key="CTRL" />
+</macro>
