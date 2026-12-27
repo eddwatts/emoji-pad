@@ -334,6 +334,7 @@ void begin() {
                 (unsigned long)capacityMiB(), (unsigned long)freeMiB());
 }
 bool available() { return mounted; }
+bool idleForStats() { return mounted && !scanMode && !clearRequested && !saveCount && !restore.active && !corruptFilePending; }
 uint32_t freeSpaceMiB() { return freeMiB(); }
 bool clearing() { return clearRequested || scanMode == 2; }
 uint32_t removedCount() { return clearRemoved; }

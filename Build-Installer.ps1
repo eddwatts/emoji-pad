@@ -39,11 +39,11 @@ if (-not $InnoCompiler -or -not (Test-Path -LiteralPath $InnoCompiler -PathType 
     throw 'Install Inno Setup 6.3+ or 7 from https://jrsoftware.org/isinfo.php or pass -InnoCompiler with the full ISCC.exe path.'
 }
 if ($ReusePayload -and ($RefreshLocks -or $PawnIOInstaller -or $PlatformIO -or $FactoryImages -or $ReleaseRepo)) {
-    throw '-ReusePayload repackages the existing validated Stage 11J payload. Do not combine it with build or replacement inputs.'
+    throw '-ReusePayload repackages the existing validated 0.11.11 payload. Do not combine it with build or replacement inputs.'
 }
 Write-Host "Using Inno compiler: $InnoCompiler"
 # Remove only this generated release filename so a failed rebuild cannot look successful.
-$out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.9-win-x64.exe'
+$out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.11-win-x64.exe'
 if(Test-Path -LiteralPath $out -PathType Leaf){Move-Item -LiteralPath $out -Destination "$out.previous" -Force}
 $modules = @{ 'AMDFamily17.bin'='DAE74615761B78BDF064DFB3E136252DDCC6FC727D88F14738D0E5800D427A91'; 'IntelMSR.bin'='D6ED85D65AB17A22F813EF98207D6D537155EE2DED5976A21CB48413C9B92E5F' }
 $stage=Join-Path $root 'installer\payload'
@@ -98,13 +98,13 @@ if (-not $ReusePayload) {
     }
     & (Join-Path $root 'installer\Fetch-PawnIO-Installer.ps1') -Destination (Join-Path $stage 'ThirdParty\PawnIO_setup.exe') -LocalInstaller $PawnIOInstaller
     # Mark this generation only after all inputs have been copied.
-    Set-Content -LiteralPath (Join-Path $stage 'stage11j.txt') -Value '0.11.9' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $stage 'stats-units-v01111.txt') -Value '0.11.11' -Encoding ASCII
 } else {
-    $stamp=Join-Path $stage 'stage11j.txt'
-    if(-not (Test-Path -LiteralPath $stamp -PathType Leaf) -or (Get-Content -LiteralPath $stamp -Raw).Trim() -ne '0.11.9'){
-        throw 'Reuse requires a previously built Stage 11J payload. Run full Build-Installer.ps1 once.'
+    $stamp=Join-Path $stage 'stats-units-v01111.txt'
+    if(-not (Test-Path -LiteralPath $stamp -PathType Leaf) -or (Get-Content -LiteralPath $stamp -Raw).Trim() -ne '0.11.11'){
+        throw 'Reuse requires a previously built 0.11.11 payload. Run full Build-Installer.ps1 once.'
     }
-    Write-Host 'Reusing existing installer payload; no Rust, firmware or updater rebuild. Only use the trusted Stage 11J payload.'
+    Write-Host 'Reusing existing installer payload; no Rust, firmware or updater rebuild. Only use the trusted 0.11.11 payload.'
 }
 # Validate the same fixed inputs for both full builds and installer-only builds.
 $required = @(
@@ -146,7 +146,7 @@ foreach ($name in @('EmojiPad-JC4827W543C.epfactory','EmojiPad-JC4827W543R.epfac
 }
 & $InnoCompiler (Join-Path $root 'installer\EmojiPadRust.iss')
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)." }
-$out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.9-win-x64.exe'
+$out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.11-win-x64.exe'
 if (-not (Test-Path -LiteralPath $out -PathType Leaf)) { throw 'Installer output missing.' }
 Get-Item -LiteralPath $out | Select-Object FullName,Length
 Get-FileHash -LiteralPath $out -Algorithm SHA256

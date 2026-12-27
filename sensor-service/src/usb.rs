@@ -1,7 +1,7 @@
 // Exact Stage 10.15 feature collection + registered Mini-IPMI hardware CDC.
 // No firmware update, no generic COM writes, no power/reset commands.
 use crate::{protocol::{self,Lines},runtime::{self,Config,Shared}};
-use std::{collections::{BTreeMap,BTreeSet},ffi::c_void,io,mem,ptr,sync::Arc,time::{Duration,Instant}};
+use std::{collections::{BTreeMap,BTreeSet},ffi::c_void,io,mem,ptr,sync::Arc,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 type Raw=*mut c_void;
 #[repr(C)]
 #[derive(Clone,Copy,Default)]
@@ -166,9 +166,9 @@ fn hid_scan()->Result<(Vec<String>,BTreeSet<String>),String>{
         if telemetry&&c.input==0&&c.output==0{paths.push(path);}
     }Ok((paths,pads))
 }
-fn verified_hid(path:&str)->Result<(Handle,bool),String>{
+fn verified_hid(path:&str)->Result<(Handle,bool,bool),String>{
     let h=open(path,0xc0000000,3)?;let mut cap=[0u8;17];cap[0]=0x21;
-    if unsafe{HidD_GetFeature(h.0,cap.as_mut_ptr(),17)}!=0&&protocol::capability(&cap){Ok((h,protocol::identity_capability(&cap)))}
+    if unsafe{HidD_GetFeature(h.0,cap.as_mut_ptr(),17)}!=0&&protocol::capability(&cap){Ok((h,protocol::identity_capability(&cap),protocol::extended_capability(&cap)))}
     else{Err("HID feature signature missing".into())}
 }
 fn reg_string(key:Raw,name:&str)->Result<Option<String>,String>{
@@ -229,12 +229,10 @@ fn register(s:&str)->Result<(),String>{
 }
 // Published only by the running service, from its loaded configuration.
 pub fn publish_rom_policy(safe:bool)->Result<(),String>{
-    #[link(name="kernel32")]extern "system"{
-        fn GetCurrentProcess()->Raw;
-        fn GetProcessTimes(h:Raw,created:*mut u64,exit:*mut u64,kernel:*mut u64,user:*mut u64)->i32;
-    }
-    let (mut created,mut exit,mut kernel,mut user)=(0u64,0u64,0u64,0u64);
-    if unsafe{GetProcessTimes(GetCurrentProcess(),&mut created,&mut exit,&mut kernel,&mut user)}==0{return Err("Unable to publish runtime ROM policy".into())}
+    // Share the ABI-correct FILETIME declaration in win.rs; do not declare
+    // GetProcessTimes a second time with an incompatible *mut u64 signature.
+    let created=crate::win::process_creation_ticks()
+        .ok_or_else(|| "Unable to publish runtime ROM policy".to_string())?;
     let mut key=ptr::null_mut();
     let r=unsafe{RegCreateKeyExW(hklm(),wide(r"SOFTWARE\EmojiPadSensorService\Runtime").as_ptr(),0,ptr::null_mut(),0,0x102,ptr::null_mut(),&mut key,ptr::null_mut())};
     if r!=0{return Err(format!("Runtime policy registry create failed: {r}"))}
@@ -274,11 +272,12 @@ fn write(h:&Handle,s:&str)->Result<(),String>{
 // independently verified endpoints. No extra sensor queries or USB workers.
 const MAX_HID_DISPLAYS:usize=8;
 struct HidDisplay{
-    path:String,h:Handle,identity_supported:bool,
+    path:String,h:Handle,identity_supported:bool,extra_supported:bool,
+    next_host:Instant,next_clock:Instant,host_retry:Instant,
     last_names:Option<[protocol::Identity;2]>,next_names:Instant,retry_names:Instant,
 }
 impl HidDisplay{
-    fn send(&mut self,packet:&[u8;17],names:Option<[protocol::Identity;2]>)->bool{
+    fn send(&mut self,packet:&[u8;17],names:Option<[protocol::Identity;2]>,cables:Option<[Option<u16>;2]>,seq:u8)->bool{
         if unsafe{HidD_SetFeature(self.h.0,packet.as_ptr(),17)}==0{return false;}
         if self.identity_supported{
             if let Some(names)=names{
@@ -296,6 +295,30 @@ impl HidDisplay{
                         self.retry_names=now+Duration::from_secs(10);
                         runtime::log("EmojiPad optional HID identity write failed; retry in 10s");
                     }
+                }
+            }
+        }
+        if self.extra_supported {
+            // Optional packets must never break six core readings. The service
+            // only uses this path if firmware advertises X/1 in GetFeature.
+            let x=protocol::cables_packet(cables,seq);
+            let _=unsafe{HidD_SetFeature(self.h.0,x.as_ptr(),17)};
+            let now=Instant::now();
+            if now>=self.host_retry && now>=self.next_host {
+                let mut good=true;
+                for p in protocol::host_packets(&protocol::hostname()){
+                    if unsafe{HidD_SetFeature(self.h.0,p.as_ptr(),17)}==0 {good=false;break;}
+                }
+                if good{self.next_host=now+Duration::from_secs(60);}
+                else{self.host_retry=now+Duration::from_secs(10);}
+            }
+            if now>=self.next_clock {
+                if let Ok(delta)=SystemTime::now().duration_since(UNIX_EPOCH){
+                    let ms=delta.as_millis().min(u128::from(u64::MAX)) as u64;
+                    let p=protocol::utc_packet(ms);
+                    if unsafe{HidD_SetFeature(self.h.0,p.as_ptr(),17)}!=0 {
+                        self.next_clock=now+Duration::from_secs(60);
+                    }else{self.next_clock=now+Duration::from_secs(10);}
                 }
             }
         }
@@ -324,10 +347,12 @@ pub fn hid_worker(config:Config,shared:Arc<Shared>,notified:bool){
                 for p in paths {
                     if connected.len()>=MAX_HID_DISPLAYS{break;}
                     if connected.iter().any(|d|d.path==p){continue;}
-                    if let Ok((h,identity_supported))=verified_hid(&p){
+                    if let Ok((h,identity_supported,extra_supported))=verified_hid(&p){
                         let now=Instant::now();
                         runtime::log(&format!("EmojiPad HID verified (identity={identity_supported}): {p}"));
-                        connected.push(HidDisplay{path:p,h,identity_supported,last_names:None,next_names:now,retry_names:now});
+                        connected.push(HidDisplay{path:p,h,identity_supported,extra_supported,
+                            last_names:None,next_names:now,retry_names:now,
+                            next_host:now,next_clock:now,host_retry:now});
                         next_send=now;
                     }else{pending=true;}
                 }
@@ -342,9 +367,10 @@ pub fn hid_worker(config:Config,shared:Arc<Shared>,notified:bool){
             next_send=Instant::now()+config.interval;
             if let Some(s)=shared.latest(){
                 let packet=protocol::hid_packet(&s,seq);seq=seq.wrapping_add(1);
+                let cables=shared.cables();
                 let names=connected.iter().any(|d|d.identity_supported).then(||protocol::identities(&s));
                 let before=connected.len();
-                connected.retain_mut(|d|d.send(&packet,names));
+                connected.retain_mut(|d|d.send(&packet,names,cables,seq));
                 if before!=connected.len(){
                     runtime::log("EmojiPad HID write failed; reconnecting affected display");
                     shared.set_hid(!connected.is_empty());next_scan=Instant::now()+config.interval;
@@ -394,15 +420,20 @@ pub fn serial_worker(config:Config,shared:Arc<Shared>,notified:bool){
                 runtime::log(&format!("Mini-IPMI verified: {port}, USB serial {serial}"));
                 shared.set_serial(true);
                 let mut last_cpu=String::new();let mut last_gpu=String::new();let mut next_names=Instant::now()+Duration::from_secs(60);
+                let mut cable_lines=protocol::CableLines::default();
                 while !runtime::stopping()&&gen==runtime::generation(){
                     let n=read(&h,&mut buf)?;
                     if lines.push(&buf[..n])||Instant::now()>=next_names{last_cpu.clear();last_gpu.clear();next_names=Instant::now()+Duration::from_secs(60);}
+                    if let Some(reading)=cable_lines.push(&buf[..n]){shared.set_cables(Some(reading));}
                     if let Some(s)=shared.latest(){
                         if protocol::hardware_reading(&s){
                             let cpu=protocol::safe_name(&s.cpu_name);let gpu=protocol::safe_name(&s.gpu_name);
                             if !cpu.is_empty()&&cpu!=last_cpu{write(&h,&format!("NAME_CPU={cpu}\n"))?;last_cpu=cpu;}
                             if !gpu.is_empty()&&gpu!=last_gpu{write(&h,&format!("NAME_GPU={gpu}\n"))?;last_gpu=gpu;}
                             write(&h,&protocol::scarab(&s))?;
+                            // Read-only request, only after a verified Mini IPMI HELLO.
+                            // The request never influences thermal protection.
+                            write(&h,"THERMAL_DATA?\n")?;
                         }
                     }
                     runtime::pause(config.interval);
@@ -416,7 +447,7 @@ pub fn serial_worker(config:Config,shared:Arc<Shared>,notified:bool){
             }
             Ok(())
         })();
-        shared.set_serial(false);
+        shared.set_serial(false);shared.set_cables(None);
         match result{Err(e) if e!=last_error=>{runtime::log(&format!("Mini-IPMI: {e}"));last_error=e;},Ok(())=>last_error.clear(),_=>{}}
         rejected.retain(|_,t|*t>Instant::now());
         runtime::usb_pause(token,Duration::from_secs(4));

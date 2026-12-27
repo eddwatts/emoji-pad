@@ -21,10 +21,10 @@ assert "pub fn heartbeat()" in p and "session.send(protocol::configured_heartbea
 assert "if !ready" in d and "No v2 boot diagnostic reply; host heartbeat withheld" in d
 assert "root.blocks.length - 1" in s and "index - 1" in s
 assert "Device link" in s and "page==4" in src("studio/src/main.rs")
-for manifest,version in (("tray/Cargo.toml","0.11.9"),("studio/Cargo.toml","0.11.9")):
+for manifest,version in (("tray/Cargo.toml","0.11.11"),("studio/Cargo.toml","0.11.11")):
     assert tomllib.loads(src(manifest))["package"]["version"]==version
 if (r/"tray/Cargo.lock").exists():
-    assert any(p["name"]=="emojipad-tray" and p["version"]=="0.11.9" for p in tomllib.loads(src("tray/Cargo.lock"))["package"])
+    assert any(p["name"]=="emojipad-tray" and p["version"]=="0.11.11" for p in tomllib.loads(src("tray/Cargo.lock"))["package"])
 a=src("tray/src/actions.rs")
 e=src("tray/src/engine.rs")
 assert not (r/"migration").exists()
@@ -466,7 +466,7 @@ assert 'supports_prompt_v4' in status and 'self.serial==serial' in status
 assert 'upgrade_only_explicit_long_prompts' in ed and 'self.macro_dirty.contains(&d.page_id)' in ed
 assert 'upgrade_prompts()?' in dv and 'if let Err(e)=next.validate()' in dv and 'v.draft=next;' in dv and 'root.upgrade-prompts()' in s
 assert 'require_v4 && cap.value&16==0' in src("tray/src/cdc.rs")
-if len(sys.argv)>1 and any(v in (fw.parent/"include/firmware_build.h").read_text() for v in ("10.15B","10.15C","10.16A","10.16B","10.17.1")):
+if len(sys.argv)>1 and any(v in (fw.parent/"include/firmware_build.h").read_text() for v in ("10.15B","10.15C","10.16A","10.16B","10.17.3")):
     assert 'serviceDeckView();' in boot and 'deckViewReporter.poll(hostOnline, page, millis(), sendPageSelected)' in boot
     assert "buf[5] == 'P' && buf[6] == 'G'" in boot
 print("Stage 10B page-exit and explicit prompt migration structural guards passed.")

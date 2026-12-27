@@ -1,4 +1,4 @@
-#define AppVersion "0.11.9"
+#define AppVersion "0.11.11"
 #define PawnHash "1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032"
 
 [Setup]
@@ -65,6 +65,7 @@ Source: "Manage-Install.ps1"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\assets\EmojiPad.ico"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\README_STAGE11F_INSTALLER_UPDATES.md"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\README_STAGE11G_NUMERIC_FIRMWARE.md"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "..\README_STATS_HISTORY.md"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\README_STAGE11J_MAINTENANCE_ACK.md"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\README_STAGE11I_RELEASE_NAMING.md"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\README_STAGE11H_RELEASE_HARDENING.md"; DestDir: "{app}\setup"; Flags: ignoreversion

@@ -1,171 +1,163 @@
-> **V1 repository note:** PC Stats remains version 0.2.0. Use the current 0.3.6 sensor service supplied by the [main EmojiPad project](../README.md); it retains the 0.3.4 identity and multi-display capability described below. Use Service only setup when no full pad is needed. The hardware-specific display-only flashing instructions still apply. N-board physical validation is pending.
+# EmojiPad PC Stats v0.6.1 — 10-minute graphs, touch calibration and persistent flight recorder
 
-# EmojiPad PC Stats — v0.2.0 (display-only firmware)
+**Source update** based on the v0.5.1 build-fix package. The original six-reading HID packet remains unchanged. Three optional metadata messages (hostname, UTC, cable temperatures) require the updated Rust service. The existing USB HID + CDC composite device and all six gauges remain.
 
-A third firmware flavour alongside the full C and R versions, based on the
-working 10.16A/10.16A-R firmware with the Stage 11E telemetry identity update. This is a **separate
-PlatformIO project**, not an overlay or replacement for that source tree.
+## Changes in v0.6.1
 
-## What it does
+- Select and persist display units using the run-mode USB CDC commands `fahrenheit`, `celsius` and `units`. Temperature graphs and live values follow the selection; raw data and CSVs remain Celsius.
+- Included EmojiPad integration correction: apply valid bits every display loop, including E7-only updates, and before recording; stale cable data does not remain on-screen until the next E3.
 
-Boots directly to the six system status gauges on the full 480×272 panel:
-CPU temperature, CPU load, RAM usage, GPU temperature, GPU load and VRAM use.
-CPU and GPU model names are shown above the two rows. Intel is blue, AMD
-is red and NVIDIA is green; unidentified adapters use grey. CPU/RAM and
-GPU/VRAM gauges share their respective vendor colours. Temperature warning
-numbers remain amber/red, independently of vendor colour. No navigation, touch,
-emoji, keyboard/mouse emulation, macro engine, Stream Deck protocol, SD card,
-Wi-Fi, Bluetooth, preferences, or calibration is used. All rendering is on
-the ESP32. No video stream or desktop extension.
+- Replace the top-left PC STATUS heading with the Windows hostname when available. Status and NEW RUN/CAL controls now share the top-right header.
+- Show optional Mini IPMI GPU cable A/B temperatures in two small GPU-row buttons; tap either to open its 10-minute to 12-hour history graph. The buttons are hidden individually until a valid reading is received, and vanish when telemetry is stale (5 seconds).
+- Host sends optional E5 hostname, E6 UTC milliseconds and E7 two-channel cable data over the existing HID feature report ID. The six standard E3 readings are unchanged.
+- The dedicated flash journal retains version-one 20-byte records. Cable readings are recorded as separate 20-byte records at approximately 15-second intervals (rather than doubling every 1-second write). UTC is written as a time-anchor record approximately every 60 seconds.
+- `getcsv` appends `gpu_cable_a_c`, `gpu_cable_b_c`, and `utc_epoch_ms` columns. The UTC field is empty until the service supplies a valid clock. Older flash records remain readable.
+- A missing Mini IPMI or disabled/failed/stale temperature sensor hides its cable button and produces blank cable CSV fields, not zero temperatures. Mini IPMI protection remains independent.
 
-The Rust sensor service 0.3.4 provides the original numeric feature-only
-USB HID frames, plus optional hardware identities. The older service 0.3.3
-works with numeric values alone. No tray, Studio, OBS,
-device approval, profile, or SD assets need to be installed/loaded for this
-display to work. The service may already be installed through the full suite;
-update to 0.3.4 from the companion Stage 11E source for names/colours
-and simultaneous displays, then simply leave it running. Driver selection remains entirely on the PC
-(PawnIO when configured/available, otherwise the existing driver-free path).
-Windows' own HID driver is sufficient for the display itself.
 
-| Board | Touch hardware | Target |
-|---|---|---|
-| JC4827W543N | None | pcstats |
-| JC4827W543R | XPT2046 (ignored) | pcstats |
-| JC4827W543C | GT911 (ignored) | pcstats |
+- **Fix wrongly selected gauge on JC4827W543R:** the original six gauge
+  IDs and their on-screen positions were correct in code, but the resistive
+  XPT2046 calibration was only provisional. A mismapped touch coordinate can
+  click a *different card* (for example CPU TEMP can open VRAM). We have
+  added a **CAL** button to the main screen and an independent `calibrate`
+  USB CDC command. Four calibration targets at top-left, top-right,
+  bottom-right, bottom-left fit a full affine transform. The fit can correct
+  reversed/swapped touch axes and mild skew. On successful completion the
+  calibration is saved to the existing ESP32 NVS partition and restored on
+  reboot. If the computed fit is poor, old calibration is kept and the wizard
+  requests another pass. No PC Rust service changes are necessary.
+- **Graph opens showing the last 10 minutes.** The buttons now offer
+  **10m, 30m, 1h, 3h, 6h, 12h**. This is only a *viewing range*;
+  the 12-hour PSRAM history and ~13.5-hour flash circular log are unchanged.
+- `getcsv` still returns the entire persistent journal, including past boots,
+  irrespective of the graph range. A new export or new run is not triggered
+  by opening a graph.
+- Added host-side calibration tests for normal, mirrored and swapped axes,
+  invalid input and corruption, plus syntax checks of the touch code for
+  all three R/C/N configurations.
 
-One binary for all three, **provided the board has the same NV3041A 480×272
-QSPI LCD, GPIO layout and ESP32-S3 N4R8 (4 MiB flash / 8 MiB octal PSRAM)**.
-The 10.16A display pins/clock, LVGL 9.6.0, Arduino_GFX 1.6.9 and pioarduino
-55.03.312 platform are reused. N/R/C label alone is not a guarantee that
-a different hardware revision has the same display controller. Verify your
-module/PCB revision, especially the untested N board.
+### First-time resistive calibration
 
-## Build on Windows
+1. Flash the **R** firmware (`.\Build-PCStats.ps1 -Board R -UploadPort COM12`, replacing COM12).
+2. Tap **CAL** in the top bar. If calibration errors prevent reaching it,
+   open the ESP32 **run-mode COM port** and send `calibrate` followed by Enter.
+3. Touch each yellow `+` in the order shown, **holding it briefly and lifting
+   your finger between targets**. For best accuracy use a stylus.
+4. Return to the main display and verify that each of the six gauges opens
+   the corresponding graph. Calibration is stored in NVS and survives resets.
 
-Extract the ZIP to a new folder. Open PowerShell in the folder containing
-platformio.ini. With PlatformIO installed (VS Code is fine):
+Additional USB CDC commands (not during a CSV export):
+
+- `touchinfo` — report whether calibration is stored, and the *last seen*
+  raw X/Y and mapped screen X/Y. Useful if a tap still selects the wrong card.
+- `cancelcal` — cancel the current wizard without changing saved calibration.
+- `touchreset confirm` — remove the saved calibration and restore provisional
+  mapping. Recalibrate after changing display orientation.
+
+The N/no-touch and C/capacitive touch logic are preserved. If the resistive
+controller itself returns intermittent bad data, calibration may not fix it;
+`touchinfo` can help diagnose the remaining problem. **Calibration has not
+been verified on physical hardware.**
+
+## Build fix in v0.5.1
+
+- Renamed the internal telemetry identity constants from `NAME_MAX` / `NAME_CHUNK` to `IDENTITY_NAME_MAX` / `IDENTITY_NAME_CHUNK`. Recent toolchains define `NAME_MAX` in their system limits headers, which caused the error `expected unqualified-id before numeric constant` in `src/telemetry_identity.h`.
+- No changes to the sensor packet format, USB interfaces, persistent flash journal, touch graph, or COM commands.
+- The `USB_VID` / `USB_PID` redefinition and LVGL deprecated-function messages in the supplied build log are warnings, not the cause of the build failure. This patch does not change USB enumeration configuration.
+
+## What is new
+
+- **12 hours in PSRAM** at up to 1 sample/second: 43,201 timestamped samples x 20 bytes = **864,020 bytes**. Sensors keep recording while the graph is open. Faster-than-1-second reports are coalesced. No PC-side changes.
+- **Touch graphs** on R (XPT2046 resistive) and C (GT911 capacitive): tap a gauge, choose **10m, 30m, 1h, 3h, 6h, 12h**, tap the chart to inspect a real reading, tap the upper-right **X** to return. The 12-hour graph uses 241 display points (3 minutes per bin), but point inspection searches the original 1-second samples. Full graph refresh is limited to once every five seconds to preserve responsiveness.
+- **Power-loss-tolerant circular log** in a dedicated **960 KiB flash partition**. Each sensor snapshot is recorded in a compact 20-byte entry with a CRC16 checksum, and each 4 KiB sector has a sequence-numbered CRC32 header. The partition holds up to **48,720** records, equivalent to approximately **13.5 hours at 1 Hz** for base readings alone; the optional cable and UTC records use some additional space, with cable writes rate-limited to ~15 seconds. Older sectors are erased and reused automatically; no bulk erases during ordinary operation.
+- A **telemetry_lost** marker is recorded when incoming reports time out and a **telemetry_resumed** marker appears when they return. This is useful for distinguishing a PC-service hang/restart from an ESP32 reboot. A **BOOT event** is written on ESP32 startup, including the ESP32's numeric reset reason (`esp_reset_reason()`). Data from before an ESP32 reboot/power cut is retained in flash. Corrupted or partially written records are rejected at recovery, which skips a torn tail rather than rewriting it.
+- A **NEW RUN** button on the R/C main screen asks for confirmation before starting a fresh logical recording. Old-generation records are *hidden* immediately and reused as flash wraps; no 960 KiB wipe or long frozen display. **Export your old data first**. On the N/no-touch board, use the serial command `newrun confirm` instead.
+- `getcsv` now exports **the persistent flash log**, including previous boots, rather than only the current boot's RAM ring. It uses an ~951 KiB PSRAM snapshot assembled in small steps while the HID/UI remain active, and ends with an **`export_end` CSV row** so the Windows downloader can reject incomplete captures.
+
+## IMPORTANT: flash partition and existing files
+
+This uses an ESP32-S3 **N4R8: 4 MB flash, 8 MB PSRAM**. The application stays at **0x10000, size 0x300000** (the same location/size as `huge_app.csv`). The former **SPIFFS** region at **0x310000–0x3FFFFF** is relabelled `pcstats` with a private data subtype (`0x40`).
+
+**Logging WILL overwrite any previous filesystem data in that area.** Back up anything you need before flashing. If you switch back to the full EmojiPad firmware, restore its original partition table/filesystem as needed. Do not use this build on a different flash-size module or on a device whose 0x310000 region must be preserved. This software does **not** automatically back up or preserve an existing SPIFFS partition.
+
+The `partitions.csv` file is supplied with the project and is selected by PlatformIO. A firmware-only upload that does not also update the board's partition table will disable persistent logging (and display `FLASH LOG ERROR`). **Use the provided PlatformIO build/upload workflow**, not an app-only OTA update. Flashing is an explicit action; building does not upload.
+
+## Why use a raw flash journal?
+
+Logging 1 sample/second would be expensive for NVS or repeated file rewrites. This journal writes each 20-byte sample once and erases a sector only when the ring advances. At full 1 Hz, a sector is erased approximately once every 13.5 hours (around 650 erase cycles per sector per year), **not once per sample**. Actual flash lifetime depends on the chip, environment, and whether other firmware writes to the same area. Not a substitute for a backup.
+
+If power fails *during* a 20-byte write, only that incomplete entry is at risk; already committed records remain readable. An ESP32 reset reason can help distinguish watchdog, brownout or software resets. **A crash may not leave a final crash marker**, because the processor can stop before another write; look at the last sample followed by the next boot event.
+
+## Critical limitation: timestamps after a reboot
+
+The ESP32 records `millis()` uptime in each sample and a `boot` marker at each restart. This identifies ordering and timings **within each boot**, even if the PC service died before the display did. **It cannot know how long the power was off, or give actual UK/local clock timestamps** without a time source. The CSV includes a separate `boot` sequence number. If you later supply PC-side source, an occasional clock-sync message could add actual wall-clock timestamps without changing the sensor sampling rate.
+
+**The on-screen 12-hour graph is for the current boot only.** Historical readings from before a reset remain in flash and are accessible by `getcsv`; the firmware does *not* stitch separate boot timelines into a misleading continuous time graph. A New Run clears the RAM graph as well as logically starting fresh flash history.
+
+## CSV export
+
+The composite USB device still exposes HID telemetry and a separate CDC serial COM port. Open the **run-mode** COM port at nominal 115200 baud, DTR enabled, send `getcsv` followed by CR or LF. It sends only a CSV header, record rows and a final `export_end` row. Example:
+
+```csv
+run,boot,event,uptime_ms,reset_reason,cpu_temp_c,cpu_load_pct,gpu_temp_c,gpu_load_pct,ram_pct,vram_pct
+1,1,boot,120,1,,,,,,
+1,1,sample,1000,,53.4,18.0,42.1,6.3,37.2,20.1
+1,2,boot,60,9,,,,,,
+1,2,sample,900,,48.0,3.0,39.5,1.0,36.0,19.5
+1,2,export_end,,,,,,,,
+```
+
+Values are one decimal place (temperatures °C, percentages for others). Missing sensor values are empty fields; boot/new-run/telemetry event/export-end rows have blank sensor fields. `reset_reason` is the numeric ESP-IDF enum result; for example, 1 means power-on reset and 9 brownout in the usual ESP32 IDF enum. Verify codes against the version of ESP-IDF on your build when diagnosing unusual resets.
+
+### Windows downloader
 
 ```powershell
-Unblock-File .\Build-PCStats.ps1
-.\Build-PCStats.ps1
+.\Export-PCStatsCsv.ps1 -Port COM12 -OutputPath .\PCStats_Incident.csv
 ```
 
-This discovers the same PlatformIO installation used by full EmojiPad and
-**builds only**. It prints the exact firmware.bin byte size. Standard
-PlatformIO CLI equivalent: `pio run -e pcstats`. Build for an upside-down
-mounting using `-Flipped` or environment `pcstats_flipped`. There is no
-touch-based rotation setting. The output is in the corresponding .pio/build/
-directory. The normal 3 MiB app partition layout is retained to avoid needless
-layout changes when converting a board.
+It validates the full CSV structure and the `export_end` marker before saving. A physically disconnected or frozen device will not generate a misleading “successful” CSV. The existing Rust sensor service needs no change, although Windows may assign a new COM number when the USB composite device re-enumerates.
 
-## First flash / return to full firmware
+### Starting a new recording
 
-No normal runtime USB COM port, no tray maintenance protocol and no
-software-triggered bootloader are exposed by this firmware. This is a
-deliberate reduction of functionality and USB attack surface. Use physical
-ROM download mode for **every** upload.
+On R/C touch models, tap **NEW RUN → NEW RUN** on the confirmation dialog. This hides the previous run; export first. If you have a non-touch N model, send:
 
-1. Build before flashing. Disconnect other ESP32 boards (including Mini-IPMI)
-   to avoid confusing the ports. Stop any process using the target board's ROM
-   COM port. Keep the sensor service running if it uses the tested safe
-   registered-device-only configuration (`mini_ipmi_enroll=false`).
-2. On the target board hold BOOT, briefly press/release RST (or connect power
-   while holding BOOT), then release BOOT. Identify its ROM COM port in Device
-   Manager. Do not guess, and do not use a port belonging to PC Control.
-3. Use the actual ROM port in place of COM12 (example):
-   ```powershell
-   .\Build-PCStats.ps1 -UploadPort COM12
-   ```
-   Or `pio run -e pcstats -t upload --upload-port COM12`.
-   For an inverted mounting include `-Flipped` when uploading.
-4. Reset normally (BOOT released) or unplug/reconnect after completion. The
-   display enumerates as a vendor HID device named EmojiPadPCStats, not as a
-   keyboard, mouse or COM port. Windows may take a few seconds to discover it.
-5. To go back to the full EmojiPad, enter ROM mode again and upload the
-   original **matching C or R** full firmware with PlatformIO or the original
-   verified board-specific factory image. Do not use the ordinary app-only
-   .epfw updater on PC Stats because there is no board-ID/bootloader handshake.
-
-The full commissioning upload writes the normal bootloader/partitions/app
-layout. Back up any existing board data before converting. It is not an
-erase-all operation, and the display firmware doesn't mount or write the SD
-card, but this is not a guarantee of preserving previous factory settings.
-No .epfw/.epfactory package or installer change is provided in this preview.
-No precompiled binary is provided; compile locally first.
-
-## Operation
-
-- Waiting for sensor service: initial boot and up to 15 seconds without data.
-- Live: gauges display real current values. Missing readings show N/A; a valid
-  zero is not treated as missing. RAM/VRAM are percentages, matching the
-  existing firmware. No invented or extrapolated sensor values.
-- Telemetry disconnected: after 6 seconds without a well-formed report, the
-  gauges clear to N/A.
-- Standby: after 15 seconds without a report, turn off the LCD backlight, even
-  if USB power stays on when Windows shuts down or sleeps.
-- Resume: the next fresh report restores the screen automatically, with no
-  touch or tray interaction. A well-formed all-unavailable report still
-  indicates a live service, and shows "No sensors available".
-
-The one-slot queue replaces old readings with the newest report. The main
-loop checks its queue every 50 ms; it redraws only changed values/state and
-does no rendering with the backlight off. No separate display refresh task,
-animations or image cache are created. The small LVGL UI shares the previous
-working PSRAM allocator and DMA display transfer path. Total flash/RAM
-savings need to be measured on the built firmware, not assumed.
-
-## Service compatibility and limitations
-
-The original E3 v1 numeric protocol is unchanged: usage page FF00 / usage
-51, report ID 21 (hex), feature length 16 bytes (17 with report ID), and
-EPTM capability. No input/output reports. The optional E4 v1 metadata
-extension is negotiated by N/1 in the capability response and delivers
-bounded CPU/GPU names and vendor codes. Names are sent on connection or
-change and refreshed every 60 seconds, without extra sensor sampling.
-Metadata does not count as a heartbeat. Old-service compatibility is
-preserved; without fresh names, titles are CPU/GPU and arcs are neutral.
-
-The prototype retains PID 81E1 and VID 303A. A formally allocated or
-authorised USB VID/PID must be settled before public distribution.
-
-Service 0.3.4 broadcasts the same snapshot to up to eight verified HID
-telemetry collections, so a normal EmojiPad and PC Stats can coexist.
-The older 0.3.3 service supports only one HID collection at a time.
-Mini-IPMI can continue on its registered separate serial connection.
-Use 0.3.4 from the full Stage 11E archive (sensor-service directory).
-No tray/Studio process is required for the dedicated display.
-
-No network graphs, fan speeds or other extra numerical sensor values
-are added in this update.
-
-## Test checklist
-
-1. Start with one C or R board and no SD card, using its native USB port.
-   Confirm the six gauges occupy the screen with no tabs or calibration.
-2. With all tray/Studio processes closed, start the updated Rust sensor
-   service (`emojipad=true`). Check that the readings match its live host
-   sensor data. Test GPU/temperature unavailable behaviour where applicable.
-3. Stop only the sensor service. At about 6 seconds check readings clear;
-   at about 15 seconds confirm the backlight actually goes off.
-4. Restart the service, then suspend/resume Windows and test a shutdown with
-   USB standby power. Confirm display wakes on the next packet.
-5. Plug/unplug the device with service running; repeat on the other R/C
-   model and on N hardware when available. No touch calibration should run.
-6. Test CPU/GPU names and colours; plug in a normal EmojiPad alongside PC
-   Stats and verify both update independently with service 0.3.4.
-7. In the PlatformIO output record RAM/flash usage and confirm no SD card is
-   required. In Windows check that the sensor service is the only EmojiPad
-   process needed; record memory/CPU alongside the original suite.
-
-Portable C++ tests:
-```sh
-sh tests/run_tests.sh
+```text
+newrun confirm
 ```
-These cover the original packet parser, sensor validity, stale readings,
-startup, sleep/wake and clock wrap, bounded identity assembly and vendor
-colours. PlatformIO ESP32 compilation and
-real-board USB enumeration/LCD testing still need to be performed.
 
-Hardware reference: https://www.guition.com/icms/upload/fb081940d6fc11f09850077a33e1404f/FTPData/UEditor/file/2026121/1768961095791/JC4827W543%20Specifications-EN.pdf
-Known LCD pinout: https://devices.esphome.io/devices/guition-jc4827543c/
+The COM port replies `OK NEW_RUN` or an error. Don't request a new run during an active CSV export. New Run changes the journal generation; it **does not securely erase** old physical flash contents and is not a privacy wipe.
+
+## Build targets
+
+| Board | Controller | Build |
+| --- | --- | --- |
+| JC4827W543N | no touch | `./Build-PCStats.ps1 -Board N` |
+| JC4827W543R | XPT2046 | `./Build-PCStats.ps1 -Board R` |
+| JC4827W543C | GT911 | `./Build-PCStats.ps1 -Board C` |
+
+Add `-Flipped` for 180° orientation. Or use `pio run -e pcstats_r` with your PlatformIO/pioarduino toolchain. Upload explicitly by passing `-UploadPort COMxx` to the script and putting **this board** (not Mini-IPMI) into ROM boot mode. On R boards the fallback mapping remains provisional until the one-time **CAL** wizard is completed (see `src/touch_input.h`).
+
+## Testing and caveats
+
+Run `sh tests/run_tests.sh` to execute portable C++ tests. The new flash tests emulate NOR erase/program semantics, reboot from saved bytes, a torn write, reset reason markers, starting a new generation, and wrap-around after more than 97,000 samples. These **host-side tests passed**, including the four-corner touch maths. No ESP32 PlatformIO toolchain or physical R/C/N display was available in this environment, so the actual embedded binary, power-cut behaviour, LVGL touch interactions, and Windows USB CDC export are **not hardware-verified**. Test the intended R/C board and export an actual CSV before trusting the log for incident diagnosis.
+
+**If the flash log reports `FLASH LOG ERROR`, data is not being durably recorded.** Do not assume the stored logs are complete. We have intentionally not altered your PC sensor-service code, VID/PID, E3 sensor packets, E4 identity packets, or USB HID configuration.
+
+## Temperature units (display only)
+
+PC Stats uses **Celsius by default**. To change the displayed unit, connect to the
+PC Stats **USB CDC serial port** (not Mini IPMI's) and send one line:
+
+```text
+fahrenheit
+```
+
+Return to Celsius with `celsius`; query the saved setting using `units`.
+The response is `OK FAHRENHEIT`, `OK CELSIUS`, or `UNITS ...`.
+The preference is stored in ESP32 NVS and survives reboot.
+The CPU, GPU and available GPU cable temperatures, including their graph labels,
+use the selected unit. All readings transmitted by the service, safety checks,
+flash records, and CSV fields (`*_c`) remain in **0.1 degrees Celsius**.
+`getcsv` continues to return pure CSV unaffected by the unit setting.
+The service and display invalidate optional cable readings after **5 seconds**
+without a fresh Mini IPMI measurement; unavailable cable buttons do not appear.

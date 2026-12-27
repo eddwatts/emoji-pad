@@ -20,6 +20,7 @@
 
 #define LV_USE_LOG 0
 #define LV_USE_ARC 1
+#define LV_USE_CHART 1
 
 // ---- Emoji tiles: I8 palette + LZ4 (see tools/gen_builtin.py) ----
 #define LV_USE_LZ4             1  // uses LVGL's bundled LZ4 decoder

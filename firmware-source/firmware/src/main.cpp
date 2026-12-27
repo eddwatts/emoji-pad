@@ -19,6 +19,8 @@
 #include "pad_vendor_hid.h"
 #include "pad_telemetry_hid.h"
 #include "status_dashboard.h"
+#include "history_graph.h"
+#include "stats_sd_log.h"
 #include "esp32-hal-tinyusb.h" // usb_persist_restart(RESTART_BOOTLOADER) on ESP32-S3
 
 #include "board.h"
@@ -255,6 +257,21 @@ static pad_telemetry::Identities statusIdentities;
 static bool statusOpen=false, statusLive=false, statusSeen=false;
 static uint32_t statusReceived=0;
 static pad_telemetry::Sample statusSample{};
+static pcstats::History statusHistory;
+static HistoryGraph statusGraph(statusHistory);
+static StatsSdLog statusLog;
+static stats_sd::Clock statusClock;
+static pcstats_ext::CableSample statusCables{};
+static bool statusCableSeen=false, historyAllocated=false, statusLogged=false;
+static uint32_t lastStatusLog=0, lastGraphRefresh=0, hostnameReceived=0;
+static size_t statusHistoryCapacity=0;
+static pcstats::HistoryEntry* statusHistoryStorage=nullptr;
+static char statusHostname[37]="PC STATUS";
+static lv_obj_t *statusHostLabel=nullptr,*statusLogLabel=nullptr,*statusResetDialog=nullptr;
+static lv_obj_t* statusUnitLabel=nullptr;
+static pcstats_units::TemperatureUnit statusUnit=pcstats_units::TemperatureUnit::Celsius;
+static const char* shownStatsLog=nullptr;
+static bool statsResetIncludesSd=false;
 static void closeStatus();
 static lv_obj_t *deckTab[deck_proto::MAX_PAGES + 2] = {};
 static lv_obj_t *deckPageLabel[deck_proto::MAX_PAGES] = {};
@@ -1623,11 +1640,89 @@ static void buildClickerPage(lv_obj_t *page) {
   clicker::setCps(speedFromSlider(speed));
 }
 
+// History is independent of the visible page and never touches SD from a HID
+// callback. Allocate PSRAM only once a sensor host is actually present.
+static void ensureStatusHistory() {
+  if(historyAllocated)return;
+  historyAllocated=true;
+  constexpr size_t fallback=600000u/pcstats::HISTORY_MIN_INTERVAL_MS+1u;
+  const size_t capacities[]={pcstats::HISTORY_CAPACITY,fallback};
+  for(size_t capacity:capacities) {
+    statusHistoryStorage=static_cast<pcstats::HistoryEntry*>(heap_caps_calloc(
+        capacity,sizeof(pcstats::HistoryEntry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if(statusHistoryStorage){statusHistoryCapacity=capacity;statusHistory.attach(statusHistoryStorage,capacity);break;}
+  }
+}
 static void renderStatus() {
-  if (statusOpen) statusDashboard.render(statusSample,statusIdentities,statusLive);
+  if(!statusOpen)return;
+  if(strcmp(lv_label_get_text(statusHostLabel),statusHostname)!=0)
+    lv_label_set_text(statusHostLabel,statusHostname);
+  const char* label=statusLog.label();
+  if(label!=shownStatsLog){shownStatsLog=label;lv_label_set_text(statusLogLabel,label);}
+  statusDashboard.render(statusSample,statusIdentities,statusLive);
+}
+static void updateStatusUnit() {
+  statusDashboard.setUnit(statusUnit);
+  statusGraph.setUnit(statusUnit);
+  lv_label_set_text(statusUnitLabel,statusUnit==pcstats_units::TemperatureUnit::Celsius?"°C":"°F");
+}
+static void toggleStatusUnit(lv_event_t*) {
+  if(!statusOpen||statusResetDialog)return;
+  const auto next=statusUnit==pcstats_units::TemperatureUnit::Celsius
+      ?pcstats_units::TemperatureUnit::Fahrenheit:pcstats_units::TemperatureUnit::Celsius;
+  // Persist only on a deliberate tap; no extra writes from telemetry.
+  if(prefs.putUChar("statsUnit",uint8_t(next))!=1)return;
+  statusUnit=next;
+  updateStatusUnit();
+  renderStatus();
+}
+static void closeStatsReset(lv_event_t* =nullptr) {
+  if(statusResetDialog){lv_obj_delete_async(statusResetDialog);statusResetDialog=nullptr;}
+}
+static void resetStatsConfirmed(lv_event_t*) {
+  // Reset only our own validated files, incrementally in the main loop.
+  if(statsResetIncludesSd)statusLog.requestReset(); // only what the dialog confirmed
+  if(statusHistoryStorage)statusHistory.attach(statusHistoryStorage,statusHistoryCapacity);
+  statusLogged=false;
+  closeStatsReset();
+}
+static void askStatsReset(lv_event_t*) {
+  if(!statusOpen||statusResetDialog)return;
+  statusResetDialog=lv_obj_create(statusRoot);
+  lv_obj_set_pos(statusResetDialog,0,0);
+  lv_obj_set_size(statusResetDialog,LCD_W,LCD_H-BAR_H);
+  lv_obj_set_style_bg_color(statusResetDialog,lv_color_hex(0x111823),0);
+  lv_obj_set_style_bg_opa(statusResetDialog,LV_OPA_90,0);
+  lv_obj_set_style_border_width(statusResetDialog,0,0);
+  lv_obj_set_style_radius(statusResetDialog,0,0);
+  lv_obj_set_style_pad_all(statusResetDialog,0,0);
+  lv_obj_set_scrollable(statusResetDialog,false);
+  auto* message=lv_label_create(statusResetDialog);
+  lv_obj_set_width(message,440);
+  lv_obj_set_style_text_align(message,LV_TEXT_ALIGN_CENTER,0);
+  lv_obj_set_style_text_color(message,lv_color_hex(0xFFFFFF),0);
+  statsResetIncludesSd=statusLog.canReset();
+  lv_label_set_text(message,statsResetIncludesSd
+      ?"Start a new recording?\nThis clears the stats CSV files and graphs.\nCopy the CSV files first if you want to keep them."
+      :"Clear the current graphs?\nSD files will not be changed.");
+  lv_obj_align(message,LV_ALIGN_TOP_MID,0,45);
+  for(unsigned i=0;i<2;++i){
+    auto* b=lv_button_create(statusResetDialog);lv_obj_set_size(b,150,40);
+    lv_obj_set_pos(b,75+180*i,145);
+    lv_obj_set_style_bg_color(b,lv_color_hex(i?0xB94848:0x394355),0);
+    auto* t=lv_label_create(b);lv_label_set_text(t,i?"New run":"Cancel");lv_obj_center(t);
+    lv_obj_add_event_cb(b,i?resetStatsConfirmed:closeStatsReset,LV_EVENT_CLICKED,nullptr);
+  }
+  lv_obj_move_foreground(statusResetDialog);
+}
+static void openStatusGraph(uint8_t sensor){
+  if(statusOpen&&statusLive&&!statusResetDialog){
+    statusGraph.show(sensor,statusIdentities,millis());lastGraphRefresh=millis();
+  }
 }
 static void closeStatus() {
   if (!statusOpen) return;
+  closeStatsReset();statusGraph.hide();
   statusOpen=false;
   setHidden(statusRoot,true);
   bool showDeck=deckMode && streamTab>=2;
@@ -1648,17 +1743,39 @@ static void openStatus(lv_event_t *) {
   renderStatus(); updateBar();
 }
 static void serviceStatus() {
+  PadTelemetryHID::HostFrame host{};
+  if(Telemetry.takeHost(host)){
+    memcpy(statusHostname,host.hostname.text,sizeof(statusHostname));
+    hostnameReceived=host.received;
+  }
+  PadTelemetryHID::ClockFrame clock{};
+  if(Telemetry.takeClock(clock))statusClock.receive(clock);
+  PadTelemetryHID::CableFrame cable{};
+  if(Telemetry.takeCables(cable)){statusCables=cable;statusCableSeen=true;}
   PadTelemetryHID::Frame f{};
-  bool changed=Telemetry.take(f);
-  if (changed) {statusSample=f.sample; statusReceived=f.received; statusSeen=f.sample.valid!=0;}
+  const bool frame=Telemetry.take(f);
+  if(frame){statusSample=f.sample;statusReceived=f.received;statusSeen=f.sample.valid!=0;}
+  const uint32_t now=millis();
+  if(statusCableSeen && !pcstats_ext::fresh(now,statusCables.received)){
+    statusCableSeen=false;statusCables=pcstats_ext::CableSample{};
+  }
+  stats_sd::mergeCables(statusSample,statusCables,statusCableSeen,now);
   for(unsigned slot=0;slot<2;++slot) {
     PadTelemetryHID::IdentityFrame identity{};
-    if(Telemetry.takeIdentity(slot,identity)) {
-      changed=statusIdentities.receive(slot,identity.identity,identity.received)||changed;
+    if(Telemetry.takeIdentity(slot,identity))statusIdentities.receive(slot,identity.identity,identity.received);
+  }
+  statusIdentities.expire(now);
+  if(uint32_t(now-hostnameReceived)>=125000u)strcpy(statusHostname,"PC STATUS");
+  bool live=pad_telemetry::fresh(now,statusReceived,statusSeen);
+  statusHistory.expire(now);
+  if(live&&frame){
+    ensureStatusHistory();
+    statusHistory.record(statusSample,now);
+    if(statusLog.canRecord()&&(!statusLogged||uint32_t(now-lastStatusLog)>=pcstats::HISTORY_MIN_INTERVAL_MS)){
+      statusLog.record({now,statusClock.at(now),statusSample});
+      statusLogged=true;lastStatusLog=now;
     }
   }
-  changed=statusIdentities.expire(millis())||changed;
-  bool live=pad_telemetry::fresh(millis(),statusReceived,statusSeen);
   if (live!=statusLive) {
     statusLive=live;
     setHidden(statusTab,!live);
@@ -1667,10 +1784,25 @@ static void serviceStatus() {
     for (lv_obj_t *tabs : bars) {
       lv_obj_set_x(tabs,left);lv_obj_set_width(tabs,LCD_W-left);
     }
-    if (!live) closeStatus();
+    if (!live){
+      closeStatus();statusCableSeen=false;statusClock.clear();
+      strcpy(statusHostname,"PC STATUS");statusIdentities=pad_telemetry::Identities{};
+    }
     updateBar();
   }
-  if (changed && live && statusOpen) renderStatus();
+  if(statusOpen&&live){
+    renderStatus();
+    if(statusGraph.visible()&&uint32_t(now-lastGraphRefresh)>=5000u){
+      statusGraph.refresh(statusIdentities,now);lastGraphRefresh=now;
+    }
+  }
+}
+static void serviceStatsStorage(){
+#if !defined(EMOJIPAD_SD_CACHE_ENABLE) || EMOJIPAD_SD_CACHE_ENABLE
+  if(cdc_assets::claimed()||!sd_asset_cache::idleForStats()||bootloaderRequestedMs)return;
+  if(statusLive)statusLog.begin();
+  statusLog.pump(millis(),!statusLive); // finish a partial batch on host sleep/loss
+#endif
 }
 static void buildStatus(lv_obj_t *scr,lv_obj_t *bar) {
   statusTab=lv_button_create(bar); lv_obj_remove_style_all(statusTab);
@@ -1683,7 +1815,46 @@ static void buildStatus(lv_obj_t *scr,lv_obj_t *bar) {
   lv_obj_set_style_text_color(icon,lv_color_hex(0x5BD47A),0);lv_obj_center(icon);
   lv_obj_add_event_cb(statusTab,openStatus,LV_EVENT_CLICKED,nullptr);
   setHidden(statusTab,true);
-  statusRoot=statusDashboard.build(scr,BAR_H,LCD_W,LCD_H-BAR_H);
+
+  statusRoot=lv_obj_create(scr);
+  lv_obj_remove_style_all(statusRoot);
+  lv_obj_set_pos(statusRoot,0,BAR_H);lv_obj_set_size(statusRoot,LCD_W,LCD_H-BAR_H);
+  lv_obj_set_scrollable(statusRoot,false);
+  lv_obj_set_style_bg_color(statusRoot,lv_color_hex(0x151923),0);
+  lv_obj_set_style_bg_opa(statusRoot,LV_OPA_COVER,0);
+  statusHostLabel=lv_label_create(statusRoot);
+  lv_obj_set_pos(statusHostLabel,7,4);lv_obj_set_width(statusHostLabel,217);
+  lv_label_set_long_mode(statusHostLabel,LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_color(statusHostLabel,lv_color_hex(0xD8E3EE),0);
+  lv_label_set_text(statusHostLabel,statusHostname);
+  statusLogLabel=lv_label_create(statusRoot);
+  lv_obj_set_pos(statusLogLabel,230,4);lv_obj_set_width(statusLogLabel,105);
+  lv_obj_set_style_text_color(statusLogLabel,lv_color_hex(0x9EADBE),0);
+  lv_obj_set_style_text_font(statusLogLabel,&lv_font_montserrat_12,0);
+  lv_label_set_text(statusLogLabel,"RAM only");
+  auto* unit=lv_button_create(statusRoot);
+  lv_obj_set_pos(unit,340,1);lv_obj_set_size(unit,46,23);
+  lv_obj_set_style_radius(unit,5,0);
+  lv_obj_set_style_bg_color(unit,lv_color_hex(0x394355),0);
+  lv_obj_set_style_pad_all(unit,0,0);
+  statusUnitLabel=lv_label_create(unit);
+  lv_obj_set_style_text_font(statusUnitLabel,&lv_font_montserrat_14,0);
+  lv_obj_center(statusUnitLabel);
+  lv_obj_add_event_cb(unit,toggleStatusUnit,LV_EVENT_CLICKED,nullptr);
+  auto* reset=lv_button_create(statusRoot);
+  lv_obj_set_pos(reset,392,1);lv_obj_set_size(reset,84,23);
+  lv_obj_set_style_radius(reset,5,0);
+  lv_obj_set_style_bg_color(reset,lv_color_hex(0x394355),0);
+  lv_obj_set_style_pad_all(reset,0,0);
+  auto* text=lv_label_create(reset);lv_label_set_text(text,"New run");
+  lv_obj_set_style_text_font(text,&lv_font_montserrat_12,0);lv_obj_center(text);
+  lv_obj_add_event_cb(reset,askStatsReset,LV_EVENT_CLICKED,nullptr);
+  statusDashboard.setTapCallback(openStatusGraph);
+  statusDashboard.build(statusRoot,26,LCD_W,LCD_H-BAR_H-26);
+  statusGraph.build(statusRoot);
+  statusUnit=prefs.getUChar("statsUnit",0)==1?pcstats_units::TemperatureUnit::Fahrenheit
+                                           :pcstats_units::TemperatureUnit::Celsius;
+  updateStatusUnit();
   setHidden(statusRoot,true);
 }
 
@@ -2001,6 +2172,7 @@ void loop() {
   if (digitalRead(BOOT_BTN) == LOW) { stopMacro(); if (clickerBusy()) stopClicker("Stopped (BOOT button)"); }
   serviceMacro();
   serviceStatus();
+  serviceStatsStorage();
   setCrashStage(3);
   lv_timer_handler();
   serviceTemporaryTouchWake();

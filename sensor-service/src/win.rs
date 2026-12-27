@@ -34,6 +34,12 @@ fn process_time() -> Option<u64> {
     let (mut c,mut e,mut k,mut u) = (FileTime::default(),FileTime::default(),FileTime::default(),FileTime::default());
     (unsafe{GetProcessTimes(GetCurrentProcess(),&mut c,&mut e,&mut k,&mut u)} != 0).then(|| k.ticks()+u.ticks())
 }
+// Return the process creation FILETIME using the same Win32 declaration used
+// for CPU accounting. This is an uptime-independent token for the ROM policy.
+pub(crate) fn process_creation_ticks() -> Option<u64> {
+    let (mut c,mut e,mut k,mut u) = (FileTime::default(),FileTime::default(),FileTime::default(),FileTime::default());
+    (unsafe{GetProcessTimes(GetCurrentProcess(),&mut c,&mut e,&mut k,&mut u)} != 0).then(|| c.ticks())
+}
 fn memory() -> Option<(u64,u64)> {
     let mut m = MemoryStatus {length: mem::size_of::<MemoryStatus>() as u32,..Default::default()};
     (unsafe{GlobalMemoryStatusEx(&mut m)} != 0 && m.total > 0 && m.available <= m.total).then(||(m.total-m.available,m.total))

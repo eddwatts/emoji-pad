@@ -23,7 +23,7 @@ assert 'password.is_empty(){load()?.encrypted}' in o
 assert 'EncryptedPassword' in o and 'atomic_write' in o
 assert 'Ipv4Addr::LOCALHOST' in read('tray/src/obs.rs')
 assert 'v.actions.link.obs.reload()' in read('tray/src/main.rs')
-assert '10.17.1' in read('firmware-source/firmware/include/firmware_build.h')
+assert '10.17.3' in read('firmware-source/firmware/include/firmware_build.h')
 for q in ('tray/src/protocol.rs','studio/src/device_status.rs'):
     assert 'crate::firmware_release::prompt_v4' in read(q)
 print('Stage 11C standby, clicker guard and OBS settings source checks passed.')

@@ -24,5 +24,5 @@ assert 'if (-not $ReusePayload) {' in build
 assert build.index('if (-not $ReusePayload) {') < build.index('Build-FactoryImages.ps1\') -Python') < build.index('# Validate the same fixed inputs') < build.index('$mode $stagedPackage')
 assert 'Invalid staged PawnIO installer SHA256.' in build
 assert 'Invalid staged PawnIO module:' in build
-assert '0.11.9-win-x64.exe' in build and '#define AppVersion "0.11.9"' in iss
+assert '0.11.11-win-x64.exe' in build and '#define AppVersion "0.11.11"' in iss
 print('Stage 11D1 native PowerShell, diagnostics, and payload reuse source checks passed.')

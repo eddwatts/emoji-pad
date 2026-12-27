@@ -15,7 +15,7 @@
 #define LCD_H    272
 
 
-// No touch, SD, speaker, Wi-Fi, or other peripherals are configured.
+// Touch pins are in touch_input.h (selected per R/C/N build); no SD, speaker or radio.
 #ifndef PCSTATS_ROTATION
 #define PCSTATS_ROTATION 0
 #endif

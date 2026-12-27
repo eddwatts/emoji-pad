@@ -1,6 +1,6 @@
 # V1 public release checklist
 
-This is a repository preparation based on Stage 11J (desktop 0.11.9, service 0.3.6, full C/R firmware 10.17.1, PC Stats 0.2.0). It deliberately preserves the tested runtime behaviour and version numbers. A 1.0.0 tag/installer must be coordinated with the actual application versions and update checker; do not simply rename the 0.11.9 installer to 1.0.0.
+This 0.11.11 source update builds on 0.11.10 with service 0.3.8, full firmware 10.17.3 and the supplied PC Stats 0.6.1 preview. See [new verification checklist](../README_STATS_HISTORY.md). Do not rename installers or claim target builds have passed before testing them.
 
 ## What has been tested
 
@@ -16,7 +16,7 @@ On this prepared repository copy, 13 Python structural check runners passed, 36 
 - [ ] Confirm that the USB vendor/product IDs are authorized for this project's public distribution. The development firmware currently uses Espressif VID 0x303A with 0x81E0 (full pad) and 0x81E1 (PC Stats). If allocation/permission is not settled, obtain authorized identifiers, update the corresponding Windows service/tray matching and test the migration/recovery plan before publishing firmware binaries.
 - [ ] Decide on the actual GitHub owner/repository, configure it with `-ReleaseRepo`, and verify the updater resolves the correct stable release page. No repository name is assumed in this checkout.
 - [ ] Add or review application/installer code signing and release checksums; clarify unsigned binaries if signing is unavailable. Firmware package checksums alone are not signatures.
-- [ ] Decide whether first tag is the tested 0.11.9 release candidate (pre-release or stable as appropriate) or a coordinated 1.0.0 version bump. Build and test the exact tag before distribution.
+- [ ] Build and test 0.11.11 before distribution; keep as a pre-release until hardware verification.
 - [ ] Complete the matched performance and file-size comparison described in [BENCHMARKS.md](BENCHMARKS.md), or keep the explicitly qualified historical observations. Do not imply unmeasured totals or percentage CPU gains.
 - [ ] Add final product screenshots/photographs of installed Studio, full EmojiPad and PC Stats plus case variants if desired. Crop device IDs, private paths, usernames and data.
 - [ ] Perform a final private-data and credentials review (including examples, images, configs, logs, fixtures). Do not publish real user profiles, credentials, registry exports or firmware logs.
@@ -50,14 +50,14 @@ The above are release-readiness items, not a legal opinion or an independent sec
    .\Build-Installer.ps1 -RefreshLocks -ReleaseRepo 'YOUR-OWNER/YOUR-REPO'
    ```
 
-3. Test the exact binaries and firmware packages produced by that checkout. The public download filename must match the numeric stable release tag for Studio's release checker: `EmojiPad-Rust-Setup-X.Y.Z-win-x64.exe`. For the unchanged 0.11.9 source, that means `EmojiPad-Rust-Setup-0.11.9-win-x64.exe` and tag `v0.11.9`. The checker ignores prereleases.
+3. Test the exact binaries and firmware packages produced by that checkout. The public download filename must match the numeric stable release tag for Studio's release checker: `EmojiPad-Rust-Setup-X.Y.Z-win-x64.exe`. For this source, that means `EmojiPad-Rust-Setup-0.11.11-win-x64.exe` and tag `v0.11.11`. The checker ignores prereleases.
 4. Create a release only once the publication gates are satisfied. Suggested release attachments: matching signed (if available) full installer, checksums, optional C/R `.epfw` and `.epfactory` packages if you want standalone access, and optionally clearly identified PC Stats firmware and separate flash instructions. PC Stats is not currently an installer-selectable factory flash. Do not offer one universal full-pad file.
 5. Publish concise release notes with version matrix, supported hardware, known limitations, installation/upgrade instructions and licence/attribution details. Keep the tested previous installer/packages as a recovery reference, not an automatic rollback promise.
 
 Calculate release hashes in PowerShell:
 
 ```powershell
-Get-FileHash .\installer\output\EmojiPad-Rust-Setup-0.11.9-win-x64.exe -Algorithm SHA256
+Get-FileHash .\installer\output\EmojiPad-Rust-Setup-0.11.11-win-x64.exe -Algorithm SHA256
 Get-ChildItem .\bin\Firmware -File | Get-FileHash -Algorithm SHA256
 ```
 

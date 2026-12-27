@@ -26,5 +26,5 @@ assert 'key("42:133001:1","success")' in receipt # PID reuse
 assert 'key("42:133000:2","success")' in receipt # new operation
 assert 'key("42:133000:1","failed")' in receipt # distinct terminal result
 assert 'key("42:133000:1","active").is_none()' in receipt
-assert 'stage11j.txt' in read('Build-Installer.ps1')
+assert 'stats-units-v01111.txt' in read('Build-Installer.ps1')
 print('Stage 11J persistent terminal-result acknowledgement and active progress integration guards passed.')

@@ -1,13 +1,20 @@
 [CmdletBinding()]
 param(
     [switch]$Flipped,
+    [ValidateSet('N','R','C')]
+    [string]$Board = 'N',
     [ValidatePattern('^COM[1-9][0-9]*$')]
     [string]$UploadPort,
     [string]$Pio
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$envName = if ($Flipped) { 'pcstats_flipped' } else { 'pcstats' }
+$envName = switch ($Board) {
+    'N' { 'pcstats' }
+    'R' { 'pcstats_r' }
+    'C' { 'pcstats_c' }
+}
+if ($Flipped) { $envName += '_flipped' }
 
 if (-not $Pio) {
     $command = Get-Command pio, platformio -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

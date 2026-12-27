@@ -48,7 +48,7 @@ class Filter(c.Structure):
     _fields_=[("size",c.c_uint32),("flags",c.c_uint32),("kind",c.c_uint32),("reserved",c.c_uint32),("union",c.c_uint64*50)]
 assert c.sizeof(Ov)==32 and Ov.event.offset==24
 assert c.sizeof(Filter)==416 and Filter.union.offset==16
-assert tomllib.loads(read("sensor-service/Cargo.toml"))["package"]["version"]=="0.3.6"
-assert tomllib.loads(read("sensor-service/Cargo.lock"))["package"][0]["version"]=="0.3.6"
-assert "0.11.9" in read("installer/EmojiPadRust.iss")
+assert tomllib.loads(read("sensor-service/Cargo.toml"))["package"]["version"]=="0.3.8"
+assert tomllib.loads(read("sensor-service/Cargo.lock"))["package"][0]["version"]=="0.3.8"
+assert "0.11.11" in read("installer/EmojiPadRust.iss")
 print("Stage 11A notification, wait, cancellation, discovery and fresh-sync guards passed (structural only).")

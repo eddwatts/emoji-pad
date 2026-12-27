@@ -90,9 +90,18 @@ impl Config{
 pub struct Shared{
     pub hid:AtomicBool,pub serial:AtomicBool,
     pipe_demand:Mutex<Option<Instant>>,latest:Mutex<Option<(Instant,u32,Snapshot)>>,
+    cable_readings:Mutex<Option<(Instant,[Option<u16>;2])>>,
 }
 impl Shared{
-    fn new()->Self{Self{hid:AtomicBool::new(false),serial:AtomicBool::new(false),pipe_demand:Mutex::new(None),latest:Mutex::new(None)}}
+    fn new()->Self{Self{hid:AtomicBool::new(false),serial:AtomicBool::new(false),pipe_demand:Mutex::new(None),latest:Mutex::new(None),cable_readings:Mutex::new(None)}}
+    pub fn set_cables(&self,reading:Option<[Option<u16>;2]>){
+        *self.cable_readings.lock().unwrap()=reading.map(|r|(Instant::now(),r));
+    }
+    pub fn cables(&self)->Option<[Option<u16>;2]> {
+        if suspended(){return None;}
+        self.cable_readings.lock().unwrap().as_ref()
+           .filter(|(t,_)|t.elapsed()<Duration::from_secs(5)).map(|(_,v)|*v)
+    }
     pub fn request(&self){
         let mut d=self.pipe_demand.lock().unwrap();
         let fresh=d.is_none_or(|t|t.elapsed()>=Duration::from_secs(15));
@@ -119,7 +128,7 @@ impl Shared{
     fn demanded(&self)->bool{
         self.hid.load(Ordering::Relaxed)||self.serial.load(Ordering::Relaxed)||self.pipe_demand.lock().unwrap().is_some_and(|t|t.elapsed()<Duration::from_secs(15))
     }
-    fn clear(&self){*self.latest.lock().unwrap()=None;}
+    fn clear(&self){*self.latest.lock().unwrap()=None;self.set_cables(None);}
 }
 #[repr(C)]
 #[derive(Clone,Copy)]

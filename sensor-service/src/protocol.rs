@@ -175,3 +175,100 @@ mod tests{
     #[test]fn frames(){let mut l=Lines::default();assert!(!l.push(b"MINI_IPMI_HELLO|PROTO:1|ID:0211"));assert!(l.push(b"22334455|V:1|N:Mini\r\n"));assert!(!l.push(b"MINI_IPMI_HELLO|PROTO:1|ID:021122334455|V:|N:Mini\n"));let mut bad=vec![b'x';401];bad.extend(b"MINI_IPMI_HELLO|PROTO:1|ID:021122334455|V:1|N:Mini\n");assert!(!l.push(&bad));}
     #[test]fn line(){let s=Snapshot{cpu_load:Some(4.0),ram:Some((4.,8.)),down:Some(1.),..Default::default()};assert_eq!(scarab(&s),"CPU:4.000,CPUT:-1,GPU:-1,GPUT:-1,VRAM:-1/-1,RAM:4.000/8.000,NET:N/A,SPEED:N/A,DOWN:1.000,UP:-1\n");assert!(json(&s).contains("\"name\":\"cpu total\""));}
 }
+
+// v1 read-only Mini IPMI cable telemetry response. On a missing/invalid probe,
+// Mini IPMI returns -1; never turn this into a plausible zero temperature.
+pub fn parse_cable_line(line:&str)->Option<[Option<u16>;2]> {
+    let rest=line.trim_end_matches('\r').strip_prefix("MINI_IPMI_CABLES|V:1|A:")?;
+    let (a,b)=rest.split_once("|B:")?;
+    fn reading(s:&str)->Option<Option<u16>> {
+        if s=="-1" {return Some(None);}
+        if s.is_empty()||s.len()>4||!s.bytes().all(|x|x.is_ascii_digit()){return None;}
+        s.parse::<u16>().ok().filter(|v|*v<=1500).map(Some)
+    }
+    Some([reading(a)?,reading(b)?])
+}
+// A verified serial device can send diagnostics as well as telemetry. A bounded
+// line accumulator extracts only the exact cable-response grammar.
+#[derive(Default)]
+pub struct CableLines {pending:Vec<u8>,overflow:bool}
+impl CableLines {
+    pub fn push(&mut self, bytes:&[u8])->Option<[Option<u16>;2]> {
+        let mut result=None;
+        for &ch in bytes {
+            if ch==b'\n' {
+                if !self.overflow {if let Ok(s)=std::str::from_utf8(&self.pending) {
+                    if let Some(v)=parse_cable_line(s) {result=Some(v);}
+                }}
+                self.pending.clear();self.overflow=false;
+            } else if self.pending.len()<110 && (ch==b'\r' || (32..=126).contains(&ch)) {
+                // Keep CR until the line is complete: parse_cable_line already
+                // accepts a trailing CR, and splitting CRLF across USB reads
+                // must not discard a valid cable-temperature sample.
+                if !self.overflow {self.pending.push(ch);}
+            } else {self.overflow=true;}
+        }
+        result
+    }
+}
+// Additional feature packets: original E3 numeric telemetry remains untouched.
+pub fn extended_capability(p:&[u8])->bool{identity_capability(p)&&p[9]==b'X'&&p[10]==1}
+pub fn hostname()->String {
+    let name=std::env::var("COMPUTERNAME").unwrap_or_default();
+    let clean:String=name.chars().filter(|c|c.is_ascii_alphanumeric()||matches!(c,'-'|'_')).take(36).collect();
+    clean // empty hostname means the display keeps its PC STATUS fallback
+}
+pub fn host_packets(host:&str)->Vec<[u8;17]> {
+    let name:Vec<u8>=host.bytes().filter(|c|c.is_ascii_alphanumeric()||matches!(*c,b'-'|b'_')).take(36).collect();
+    if name.is_empty(){return Vec::new();}
+    let mut out=Vec::new();
+    for offset in (0..name.len()).step_by(12) {
+        let mut p=[0u8;17];p[0]=0x21;p[1]=0xE5;p[2]=1;p[3]=offset as u8;p[4]=name.len() as u8;
+        let n=(name.len()-offset).min(12);p[5..5+n].copy_from_slice(&name[offset..offset+n]);out.push(p);
+    }out
+}
+pub fn utc_packet(epoch_ms:u64)->[u8;17]{
+    let mut p=[0u8;17];p[0]=0x21;p[1]=0xE6;p[2]=1;
+    p[3..11].copy_from_slice(&epoch_ms.to_le_bytes());p
+}
+pub fn cables_packet(cables:Option<[Option<u16>;2]>,seq:u8)->[u8;17]{
+    let mut p=[0u8;17];p[0]=0x21;p[1]=0xE7;p[2]=1;p[4]=seq;
+    if let Some(data)=cables { for (i,v) in data.into_iter().enumerate(){
+        if let Some(t)=v.filter(|n|*n<=1500){p[3]|=1<<i;p[5+i*2..7+i*2].copy_from_slice(&t.to_le_bytes());}
+    }}p
+}
+#[cfg(test)]mod extra_tests {
+    use super::*;
+    #[test]fn mini_cable_parse(){assert_eq!(parse_cable_line("MINI_IPMI_CABLES|V:1|A:371|B:-1"),Some([Some(371),None]));
+    assert_eq!(parse_cable_line("MINI_IPMI_CABLES|V:1|A:9999|B:412"),None);
+    assert_eq!(parse_cable_line("THERMAL A:371"),None);}
+    #[test]fn optional_hid_packets(){assert_eq!(host_packets("GAME-PC")[0][1],0xe5);
+        assert_eq!(utc_packet(1760000000123)[1],0xe6);
+        let p=cables_packet(Some([Some(371),None]),5);assert_eq!(p[3],1);
+        assert_eq!(u16::from_le_bytes([p[5],p[6]]),371);
+    }
+    #[test]fn serial_fragments(){
+        let mut l=CableLines::default();
+        assert!(l.push(b"MINI_IPMI_CABLES|V:1|A:3").is_none());
+        assert_eq!(l.push(b"75|B:422\r\n"),Some([Some(375),Some(422)]));
+        // Windows-style CRLF can be split at *either* boundary.
+        assert!(l.push(b"MINI_IPMI_CABLES|V:1|A:399|B:-1\r").is_none());
+        assert_eq!(l.push(b"\n"),Some([Some(399),None]));
+        // LF-only messages remain supported, with multiple lines per read.
+        assert_eq!(l.push(b"diagnostic line\nMINI_IPMI_CABLES|V:1|A:-1|B:410\n"),Some([None,Some(410)]));
+    }
+    #[test]fn serial_fragment_bytewise(){
+        let mut l=CableLines::default();
+        let bytes=b"MINI_IPMI_CABLES|V:1|A:375|B:422\r\n";
+        let mut result=None;
+        for byte in bytes { if let Some(data)=l.push(std::slice::from_ref(byte)){result=Some(data);} }
+        assert_eq!(result,Some([Some(375),Some(422)]));
+    }
+    #[test]fn serial_recovers_after_bad_lines(){
+        let mut l=CableLines::default();
+        assert_eq!(l.push(b"MINI_IPMI_CABLES|V:1|A:375|B:422\0\n"),None);
+        assert_eq!(l.push(b"MINI_IPMI_CABLES|V:1|A:375\r|B:422\n"),None);
+        assert_eq!(l.push(&[b'X';111]),None);
+        assert_eq!(l.push(b"\nMINI_IPMI_CABLES|V:1|A:375|B:422\n"),Some([Some(375),Some(422)]));
+    }
+}

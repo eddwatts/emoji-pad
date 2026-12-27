@@ -6,7 +6,7 @@ EmojiPad started as a standalone emoji keyboard and grew into a configurable des
 
 The project is [MIT-licensed](LICENSE) for its original work, free to use, lightweight and local-first. The Windows companion applications are written in Rust; the device firmware is C++ on Arduino/ESP32 with LVGL. No Stream Deck, subscription or cloud account is required.
 
-> **V1 release candidate.** This source contains the tested 0.11.9 desktop generation, not a newly renumbered or compiled 1.0 installer. See [release readiness](docs/RELEASE_CHECKLIST.md) for remaining publication checks.
+> **0.11.11 development update.** Based on the hardware-tested 10.17.2 stats screen, with updated GPU cable freshness and a persisted Celsius/Fahrenheit setting. SD recording hardware validation remains outstanding. Target builds and device tests are still required. See [stats history](README_STATS_HISTORY.md). See [release readiness](docs/RELEASE_CHECKLIST.md) for remaining publication checks.
 
 ## Contents
 
@@ -38,6 +38,10 @@ The project is [MIT-licensed](LICENSE) for its original work, free to use, light
 | App launch and website actions | Yes | — |
 | CPU, RAM, GPU and VRAM gauges | Yes | Yes, fullscreen |
 | CPU/GPU model names and vendor-coloured gauges | Yes | Yes |
+| Tap-to-view history graphs | C/R; 10m–12h | C/R; 10m–12h |
+| Persistent recording | microSD, rolling CSV | Internal flash journal, USB CSV export |
+| Optional hostname, UTC and GPU cable temperatures | Service 0.3.8 | Service 0.3.8 |
+| Celsius/Fahrenheit display | On-screen unit button | USB CDC units command |
 | Host-loss display standby and wake | Yes | Yes |
 | Configurable auto-clicker | Optional | — |
 | microSD asset cache | Yes | Not needed |
@@ -64,13 +68,13 @@ Check the PCB/module markings before purchasing or flashing. Similar-looking dis
 
 | Board | Touch controller | Full EmojiPad firmware | PC Stats firmware |
 |---|---|---|---|
-| **JC4827W543C** | GT911 capacitive | 10.17.1 (`jc4827w543c`) | 0.2.0 (`pcstats`) |
-| **JC4827W543R** | XPT2046 resistive | 10.17.1 (`jc4827w543r`) | 0.2.0 (`pcstats`) |
-| **JC4827W543N** | No touch | Not supported | 0.2.0 (`pcstats`), intended compatible; physical N-board validation pending |
+| **JC4827W543C** | GT911 capacitive | 10.17.3 (`jc4827w543c`) | 0.6.1 (`pcstats_c`) |
+| **JC4827W543R** | XPT2046 resistive | 10.17.3 (`jc4827w543r`) | 0.6.1 (`pcstats_r`) |
+| **JC4827W543N** | No touch | Not supported | 0.6.1 (`pcstats`), intended compatible; physical N-board validation pending |
 
 The C version is recommended for frequent tapping. The R version supports the same functions with resistive touch and calibration. The N version needs no touch controller, making it suitable for a fixed status display, subject to matching the LCD and pinout.
 
-PC Stats ignores touch on all three variants and uses one common firmware build for matching hardware. Full EmojiPad uses a board-specific C or R build.
+PC Stats 0.6.1 has separate C/R touch builds (tap-to-view graphs) and an N/no-touch build. Full EmojiPad uses a board-specific C or R build and records to SD rather than the dedicated display’s internal flash partition.
 
 ### What you need
 
@@ -85,17 +89,17 @@ No separate Arduino or Pico is required; the ESP32-S3 is already on the display.
 
 | Component | Version |
 |---|---|
-| Windows installer, tray and Studio | 0.11.9 (Stage 11J) |
-| Windows sensor service | 0.3.6 |
-| Full EmojiPad C and R firmware | 10.17.1, same version with explicit board identity |
-| PC Stats display-only firmware | 0.2.0 |
+| Windows installer, tray and Studio | 0.11.11 (stats units update) |
+| Windows sensor service | 0.3.8 |
+| Full EmojiPad C and R firmware | 10.17.3, same version with explicit board identity |
+| PC Stats display-only firmware | 0.6.1 |
 | Enclosure | Configurable flat/angled and screwed/screwless OpenSCAD design |
 
 ## Getting started
 
 ### 1. Install the Windows software
 
-Use the matching Windows x64 installer from the project's Releases page when published, or [build locally](#build-from-source). The current source produces `EmojiPad-Rust-Setup-0.11.9-win-x64.exe`.
+Use the matching Windows x64 installer from the project's Releases page when published, or [build locally](#build-from-source). The current source produces `EmojiPad-Rust-Setup-0.11.11-win-x64.exe`.
 
 | Setup type | Included |
 |---|---|
@@ -139,8 +143,8 @@ PC Stats boots straight into six gauges:
 
 Each row shows its processor model where available. Intel uses blue, AMD red, NVIDIA green, and unidentified hardware grey. Unavailable measurements show N/A; temperature warning colours are independent of vendor colours.
 
-- No touch, menus, emoji, keyboard, mouse, macros, OBS, decks or SD card.
-- Dedicated USB HID feature interface receives small telemetry packets; no ordinary runtime USB COM port.
+- No emoji, keyboard, mouse, macros, OBS, decks or SD card. N ignores touch; C/R offer graph selection, with resistive calibration on R.
+- Dedicated USB HID feature interface receives small telemetry packets; USB CDC is used for CSV export and optional calibration commands.
 - One headless Windows sensor service is sufficient: no Studio or tray.
 - If updates stop, stale readings clear and the backlight goes off after about 15 seconds, including when USB standby power remains after shutdown. Fresh telemetry packets wake it.
 - The same service can distribute one shared sample to up to eight verified HID displays plus a separately registered compatible Mini-IPMI controller. This is telemetry support, **not** multi-pad tray control.
@@ -154,7 +158,11 @@ cd pcstats-firmware
 .\Build-PCStats.ps1 -UploadPort COM12
 ```
 
-Replace COM12 with the verified target's ROM port. The standard target is `pcstats`; `-Flipped` selects an upside-down mount. Returning a C/R board to full firmware also requires an appropriate ROM upload, not the normal app-only updater.
+Replace COM12 with the verified target's ROM port. The standard target is `pcstats` (N). Use `-Board C` or `-Board R` for touch variants; `-Flipped` selects an upside-down mount. Returning a C/R board to full firmware also requires an appropriate ROM upload, not the normal app-only updater.
+
+## Full-pad PC stats history
+
+Firmware 10.17.3 retains tap-to-view graphs, optional hostname and GPU cable readings, and bounded CSV recording on the existing SD card. It adds a persistent °C/°F button and independently hides unavailable cable channels. Wire values, CSV temperatures and thermal thresholds remain Celsius. See [stats history and testing](README_STATS_HISTORY.md) for storage, export, firmware-only upgrade and service compatibility.
 
 ## EmojiPad Studio
 

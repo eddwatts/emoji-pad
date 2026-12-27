@@ -1,6 +1,6 @@
 [package]
 name = "emojipad-tray"
-version = "0.11.9"
+version = "0.11.11"
 edition = "2021"
 license = "MIT"
 rust-version = "1.85"

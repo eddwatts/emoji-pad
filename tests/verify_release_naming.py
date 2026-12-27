@@ -18,12 +18,12 @@ editor=read('studio/src/editor.rs')
 assert 'live_pid!=Some(p.pid)' in editor and 'dialog_ipc::tray_window()' in editor
 updater=read('tray/src/updater.rs')
 assert 'pid!=std::process::id()' in updater and 'rom_safe_service(pid)' in updater
-for folder,name,version in [('tray','EmojiPadTray','0.11.9'),('studio','EmojiPadStudio','0.11.9'),('sensor-service','EmojiPadSensorService','0.3.6')]:
+for folder,name,version in [('tray','EmojiPadTray','0.11.11'),('studio','EmojiPadStudio','0.11.11'),('sensor-service','EmojiPadSensorService','0.3.8')]:
     cargo=tomllib.loads(read(folder+'/Cargo.toml'))
     assert cargo['package']['version']==version and cargo['bin'][0]['name']==name
     if folder!='sensor-service':
         rc=read(folder+'/app.rc')
-        assert 'ICON' in rc and 'FILEVERSION 0,11,9,0' in rc and f'"{name}.exe\\0"' in rc
+        assert 'ICON' in rc and 'FILEVERSION 0,11,11,0' in rc and f'"{name}.exe\\0"' in rc
     else:
         assert not cargo.get('dependencies') and not cargo.get('build-dependencies')
         assert 'OriginalFilename","EmojiPadSensorService.exe"' in read('sensor-service/build.rs')

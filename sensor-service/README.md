@@ -1,4 +1,6 @@
-# EmojiPad Sensor Service v0.3.6
+# EmojiPad Sensor Service v0.3.8
+
+Version 0.3.8 adopts the supplied cable-staleness update: cached Mini IPMI cable readings expire after five seconds, independently of core telemetry. Version 0.3.7 added negotiated hostname, UTC time and optional Mini IPMI GPU cable temperatures; see [protocol](../docs/OPTIONAL_TELEMETRY_PROTOCOL.md) and [build fixes](../docs/SENSOR_SERVICE_0.3.7_BUILD_FIXES.md).
 
 Final process and executable name, Windows version information and a PawnIO module-loading compile fix. The existing service registration, shared telemetry protocol and optional driver fallback are retained. Use the full Stage 11I installer to upgrade an already installed service. Earlier release notes below are historical.
 
