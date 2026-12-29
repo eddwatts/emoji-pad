@@ -7,11 +7,12 @@ param(
     [string]$Python = 'python',
     [string]$PlatformIO,
     [string]$FactoryImages,
-    [string]$ReleaseRepo
+    [string]$ReleaseRepo,
+    [string]$SensorServiceRoot
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-foreach ($script in @('Build-Installer.ps1','Build-FactoryImages.ps1','installer\Manage-Install.ps1','installer\Fetch-PawnIO-Installer.ps1')) {
+foreach ($script in @('Build-Installer.ps1','Build-FactoryImages.ps1','installer\Manage-Install.ps1','installer\Fetch-PawnIO-Installer.ps1','tools\Resolve-SensorService.ps1')) {
     $tokens=$null; $errors=$null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $script),[ref]$tokens,[ref]$errors)
     if ($errors.Count) { throw ("PowerShell syntax errors in ${script}: "+($errors -join '; ')) }
@@ -38,7 +39,7 @@ if (-not $InnoCompiler) {
 if (-not $InnoCompiler -or -not (Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) {
     throw 'Install Inno Setup 6.3+ or 7 from https://jrsoftware.org/isinfo.php or pass -InnoCompiler with the full ISCC.exe path.'
 }
-if ($ReusePayload -and ($RefreshLocks -or $PawnIOInstaller -or $PlatformIO -or $FactoryImages -or $ReleaseRepo)) {
+if ($ReusePayload -and ($RefreshLocks -or $PawnIOInstaller -or $PlatformIO -or $FactoryImages -or $ReleaseRepo -or $SensorServiceRoot)) {
     throw '-ReusePayload repackages the existing validated 0.11.11 payload. Do not combine it with build or replacement inputs.'
 }
 Write-Host "Using Inno compiler: $InnoCompiler"
@@ -47,6 +48,10 @@ $out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.11-win-x64.exe'
 if(Test-Path -LiteralPath $out -PathType Leaf){Move-Item -LiteralPath $out -Destination "$out.previous" -Force}
 $modules = @{ 'AMDFamily17.bin'='DAE74615761B78BDF064DFB3E136252DDCC6FC727D88F14738D0E5800D427A91'; 'IntelMSR.bin'='D6ED85D65AB17A22F813EF98207D6D537155EE2DED5976A21CB48413C9B92E5F' }
 $stage=Join-Path $root 'installer\payload'
+$versionFile=Join-Path $root 'sensor-service.version'
+$serviceVersion=(Get-Content -LiteralPath $versionFile -Raw).Trim()
+if($serviceVersion -cnotmatch '^\d+\.\d+\.\d+$'){throw 'Invalid pinned Sensor Service version.'}
+$serviceStamp=Join-Path $stage 'sensor-service-build.json'
 if (-not $ReusePayload) {
     & (Join-Path $root 'Build-FactoryImages.ps1') -Python $Python -PlatformIO $PlatformIO -FactoryImages $FactoryImages
     $oldReleaseRepo=$env:EMOJIPAD_RELEASE_REPO
@@ -59,9 +64,11 @@ if (-not $ReusePayload) {
         }
         & (Join-Path $root 'Build.ps1') -RefreshLocks:$RefreshLocks
     } finally { $env:EMOJIPAD_RELEASE_REPO=$oldReleaseRepo }
-    & (Join-Path $root 'sensor-service\Build.ps1')
+    $sharedRoot=& (Join-Path $root 'tools\Resolve-SensorService.ps1') -VersionFile $versionFile -LocalRoot $SensorServiceRoot
+    $service=Join-Path $sharedRoot 'sensor-service'
+    & (Join-Path $service 'Build.ps1')
+    if($LASTEXITCODE -ne 0){throw 'Shared Sensor Service build failed.'}
     & (Join-Path $root 'Build-FirmwareUpdater.ps1') -Python $Python
-    $service = Join-Path $root 'sensor-service'
     # Do not trust an existing module cache unless both exact hashes match.
     function Test-Modules {
         foreach ($m in $modules.Keys) {
@@ -97,6 +104,13 @@ if (-not $ReusePayload) {
         Copy-Item -LiteralPath (Join-Path $service "modules\$m") -Destination (Join-Path $stage 'SensorService\modules')
     }
     & (Join-Path $root 'installer\Fetch-PawnIO-Installer.ps1') -Destination (Join-Path $stage 'ThirdParty\PawnIO_setup.exe') -LocalInstaller $PawnIOInstaller
+    # Mark the pinned service and staged payload only after all copies succeed.
+    $serviceBuild=@{
+        version=$serviceVersion
+        executable=(Get-FileHash -LiteralPath (Join-Path $stage 'SensorService\EmojiPadSensorService.exe') -Algorithm SHA256).Hash
+        config=(Get-FileHash -LiteralPath (Join-Path $stage 'SensorService\service.conf') -Algorithm SHA256).Hash
+    }
+    $serviceBuild | ConvertTo-Json -Compress | Set-Content -LiteralPath $serviceStamp -Encoding ASCII
     # Mark this generation only after all inputs have been copied.
     Set-Content -LiteralPath (Join-Path $stage 'stats-units-v01111.txt') -Value '0.11.11' -Encoding ASCII
 } else {
@@ -122,6 +136,13 @@ foreach ($relative in $required) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
         throw "Missing or empty installer input: $relative. Run a full Build-Installer.ps1 first."
     }
+}
+if(-not (Test-Path -LiteralPath $serviceStamp -PathType Leaf)){throw 'Missing shared Sensor Service build stamp. Run a full installer build.'}
+$built=Get-Content -LiteralPath $serviceStamp -Raw | ConvertFrom-Json
+if($built.version -ne $serviceVersion -or
+   $built.executable -ne (Get-FileHash -LiteralPath (Join-Path $stage 'SensorService\EmojiPadSensorService.exe') -Algorithm SHA256).Hash -or
+   $built.config -ne (Get-FileHash -LiteralPath (Join-Path $stage 'SensorService\service.conf') -Algorithm SHA256).Hash){
+    throw 'Stale or changed shared Sensor Service payload. Run a full installer build.'
 }
 foreach ($m in $modules.Keys) {
     if ((Get-FileHash -LiteralPath (Join-Path $stage "SensorService\modules\$m") -Algorithm SHA256).Hash -ne $modules[$m]) {

@@ -55,3 +55,5 @@ firmware-result-ack-v1.txt
 Thumbs.db
 .vscode/
 .idea/
+
+/updater/.build/

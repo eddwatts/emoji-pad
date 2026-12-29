@@ -90,7 +90,7 @@ No separate Arduino or Pico is required; the ESP32-S3 is already on the display.
 | Component | Version |
 |---|---|
 | Windows installer, tray and Studio | 0.11.11 (stats units update) |
-| Windows sensor service | 0.3.8 |
+| Windows sensor service | 0.3.9 (shared repository, pinned by `sensor-service.version`) |
 | Full EmojiPad C and R firmware | 10.17.3, same version with explicit board identity |
 | PC Stats display-only firmware | 0.6.1 |
 | Enclosure | Configurable flat/angled and screwed/screwless OpenSCAD design |
@@ -98,6 +98,8 @@ No separate Arduino or Pico is required; the ESP32-S3 is already on the display.
 ## Getting started
 
 ### 1. Install the Windows software
+
+The shared Rust service is maintained in [PC Stats Sensor Service](https://github.com/eddwatts/PC-Stats-SensorService). Full EmojiPad Setup bundles it from a pinned tagged source; service-only users can download the standalone installer from the [shared releases](https://github.com/eddwatts/PC-Stats-SensorService/releases) once published. See [shared build instructions](SHARED-SENSOR-SERVICE.md).
 
 Use the matching Windows x64 installer from the project's Releases page when published, or [build locally](#build-from-source). The current source produces `EmojiPad-Rust-Setup-0.11.11-win-x64.exe`.
 
@@ -329,7 +331,7 @@ The script builds and validates C/R factory images, derives app-only packages, b
 |---|---|
 | `.\Build.ps1 -RefreshLocks` | Tray and Studio |
 | `.\Build-Studio.ps1 -RefreshLock` | Studio only |
-| `.\sensor-service\Build.ps1` | Headless sensor service |
+| `.\Build-Installer.ps1` | Builds the pinned shared service as part of setup |
 | `.\Build-FirmwareUpdater.ps1` | On-demand flash helper |
 | `.\Build-FactoryImages.ps1` | C/R factory and app-only firmware packages |
 | `.\firmware-source\Build-FirmwarePackage.ps1 -Board Both` | Application-only full firmware packages |
@@ -371,7 +373,8 @@ Rust's safe code prevents a range of common memory-safety mistakes; Windows FFI,
 ```text
 tray/                         Rust desktop background controller
 studio/                       Rust + Slint configuration app
-sensor-service/               Headless Rust Windows telemetry service
+sensor-service.version         Pinned version of the shared Rust telemetry service
+tools/Resolve-SensorService.ps1  Fetch or use the canonical checkout
 shared/                       Shared desktop protocols/configuration
 firmware-source/firmware/     Full ESP32-S3 EmojiPad C/R firmware
 pcstats-firmware/             Separate display-only ESP32-S3 firmware
