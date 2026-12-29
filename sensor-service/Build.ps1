@@ -10,7 +10,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
     cargo build --release --locked --target x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
-    Copy-Item -LiteralPath '.\target\x86_64-pc-windows-msvc\release\EmojiPadSensorService.exe' -Destination '.\EmojiPadSensorService.exe' -Force
+    Copy-Item -LiteralPath '.\target\x86_64-pc-windows-msvc\release\PCStatsSensorService.exe' -Destination '.\PCStatsSensorService.exe' -Force
     if(Test-Path -LiteralPath '.\EmojiPadRustSensorService.exe' -PathType Leaf){Remove-Item -LiteralPath '.\EmojiPadRustSensorService.exe' -Force}
-    Write-Host 'Build complete: .\EmojiPadSensorService.exe'
+    Write-Host 'Build complete: .\PCStatsSensorService.exe'
 } finally { Pop-Location }

@@ -6,16 +6,19 @@ $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.Window
 if (-not [Environment]::Is64BitProcess -or -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run in 64-bit PowerShell as Administrator.'
 }
-$name='EmojiPadSensorService'
-$root=Join-Path $env:ProgramFiles 'EmojiPadRustSensorService'
-$dest=Join-Path $root 'EmojiPadSensorService.exe'
+$name='PCStatsSensorService'
+if(Get-Service -Name EmojiPadSensorService -ErrorAction SilentlyContinue){
+    throw 'EmojiPad sensor service already exists. Refusing competing service installation.'
+}
+$root=Join-Path $env:ProgramFiles 'PCStatsSensorServiceDev'
+$dest=Join-Path $root 'PCStatsSensorService.exe'
 $newPath='"'+$dest+'" --service'
-$source=Join-Path $PSScriptRoot 'EmojiPadSensorService.exe'
+$source=Join-Path $PSScriptRoot 'PCStatsSensorService.exe'
 if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {throw 'Run Build.ps1 first.'}
 if (Test-Path -LiteralPath $root) {throw "Installation folder already exists: $root. Roll back and archive that folder as Administrator before reinstalling."}
 $old=Get-CimInstance -ClassName Win32_Service -Filter "Name='$name'"
-if ($old) {throw "A service with this name already exists. Use the EmojiPad installer for Rust upgrades; no existing service has been changed."}
-if (Get-Process -Name EmojiPadRustSensorService,EmojiPadSensorService -ErrorAction SilentlyContinue) {throw 'Close the Rust console test first.'}
+if ($old) {throw "A service with this name already exists. Use the standalone PC Stats installer for upgrades; no existing service has been changed."}
+if (Get-Process -Name EmojiPadRustSensorService,EmojiPadSensorService,PCStatsSensorService -ErrorAction SilentlyContinue) {throw 'Close the Rust console test first.'}
 if (-not $PSCmdlet.ShouldProcess($name,"Install standalone Rust service into $root")) {return}
 $state=[ordered]@{Schema=1;Existed=$false;OldPath='';WasRunning=$false;RustPath=$newPath}
 New-Item -ItemType Directory -Path $root | Out-Null
@@ -36,7 +39,7 @@ try {
             if (Test-Path -LiteralPath $p -PathType Leaf) { Copy-Item -LiteralPath $p -Destination (Join-Path $mods $m) }
         }
     }
-    New-Service -Name $name -BinaryPathName $newPath -DisplayName 'EmojiPad Sensor Service' -Description 'Read-only hardware telemetry (Rust)' -StartupType Automatic | Out-Null
+    New-Service -Name $name -BinaryPathName $newPath -DisplayName 'PC Stats Sensor Service' -Description 'Read-only hardware telemetry (Rust)' -StartupType Automatic | Out-Null
     $changed=$true
     $check=Get-CimInstance -ClassName Win32_Service -Filter "Name='$name'"
     if ($check.PathName -ne $newPath) {throw 'Service command line verification failed.'}

@@ -30,11 +30,11 @@ fn resource(version:&str)->Vec<u8>{
     let mut fixed=Vec::new();
     for n in [0xfeef04bd,0x00010000,ms,ls,ms,ls,0x3f,0,0x40004,1,0,0,0]{dword(&mut fixed,n);}
     let table=block("040904B0",1,0,&[],&[
-        string("FileDescription","EmojiPad Sensor Service"),
+        string("FileDescription","PC Stats Sensor Service"),
         string("FileVersion",version),
-        string("InternalName","EmojiPadSensorService"),
-        string("OriginalFilename","EmojiPadSensorService.exe"),
-        string("ProductName","EmojiPad"),
+        string("InternalName","PCStatsSensorService"),
+        string("OriginalFilename","PCStatsSensorService.exe"),
+        string("ProductName","PC Stats Display"),
         string("ProductVersion",version),
     ]);
     let strings=block("StringFileInfo",1,0,&[],&[table]);

@@ -15,7 +15,7 @@ param(
     [ValidateRange(0,100000)][int]$SimulatePawnioLossAfter=0
 )
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $PSScriptRoot 'EmojiPadSensorService.exe'
+$exe = Join-Path $PSScriptRoot 'PCStatsSensorService.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Run Build.ps1 first.' }
 if ($CpuTemperature) { $Mode = 'Pawnio' }
 $probeArgs = @('--cpu-mode', $Mode.ToLowerInvariant(), '--samples', "$Samples",

@@ -277,7 +277,7 @@ struct HidDisplay{
     last_names:Option<[protocol::Identity;2]>,next_names:Instant,retry_names:Instant,
 }
 impl HidDisplay{
-    fn send(&mut self,packet:&[u8;17],names:Option<[protocol::Identity;2]>,cables:Option<[Option<u16>;2]>,seq:u8)->bool{
+    fn send(&mut self,packet:&[u8;17],names:Option<[protocol::Identity;2]>,cables:Option<protocol::CableReadings>,seq:u8)->bool{
         if unsafe{HidD_SetFeature(self.h.0,packet.as_ptr(),17)}==0{return false;}
         if self.identity_supported{
             if let Some(names)=names{
@@ -329,11 +329,12 @@ pub fn hid_worker(config:Config,shared:Arc<Shared>,notified:bool){
     let mut seq=0u8;
     let mut connected:Vec<HidDisplay>=Vec::new();
     let mut next_scan=Instant::now();let mut gen=runtime::generation();
-    let mut scanned_token=runtime::usb_token();let mut next_send=Instant::now();
+    let mut scanned_token=runtime::usb_token();let mut last_sent_sequence=0u64;let mut force_send=true;
     while !runtime::stopping(){
+        let wake_token=runtime::hid_token();
         let token=runtime::usb_token();
-        if gen!=runtime::generation(){connected.clear();gen=runtime::generation();next_scan=Instant::now();next_send=Instant::now();}
-        if runtime::suspended(){connected.clear();shared.set_hid(false);runtime::usb_pause(token,config.interval);continue;}
+        if gen!=runtime::generation(){connected.clear();gen=runtime::generation();next_scan=Instant::now();force_send=true;}
+        if runtime::suspended(){connected.clear();shared.set_hid(false);runtime::hid_pause(wake_token,config.interval);continue;}
         if token!=scanned_token||Instant::now()>=next_scan {
             let topology_changed=token!=scanned_token;
             let mut retry=true;
@@ -353,7 +354,7 @@ pub fn hid_worker(config:Config,shared:Arc<Shared>,notified:bool){
                         connected.push(HidDisplay{path:p,h,identity_supported,extra_supported,
                             last_names:None,next_names:now,retry_names:now,
                             next_host:now,next_clock:now,host_retry:now});
-                        next_send=now;
+                        force_send=true;
                     }else{pending=true;}
                 }
                 // Notification can arrive before the driver becomes ready.
@@ -363,9 +364,11 @@ pub fn hid_worker(config:Config,shared:Arc<Shared>,notified:bool){
             next_scan=Instant::now()+Duration::from_secs(if notified&&!retry{30}else{4});
         }
         shared.set_hid(!connected.is_empty());
-        if !connected.is_empty()&&Instant::now()>=next_send{
-            next_send=Instant::now()+config.interval;
+        let sample_sequence=shared.latest_sequence();
+        if !connected.is_empty() && (force_send || sample_sequence!=last_sent_sequence){
             if let Some(s)=shared.latest(){
+                last_sent_sequence=sample_sequence;
+                force_send=false;
                 let packet=protocol::hid_packet(&s,seq);seq=seq.wrapping_add(1);
                 let cables=shared.cables();
                 let names=connected.iter().any(|d|d.identity_supported).then(||protocol::identities(&s));
@@ -377,8 +380,8 @@ pub fn hid_worker(config:Config,shared:Arc<Shared>,notified:bool){
                 }
             }
         }
-        let deadline=if !connected.is_empty(){next_send.min(next_scan)}else{next_scan};
-        runtime::usb_pause(token,deadline.saturating_duration_since(Instant::now()));
+        // One wake per completed sample; the discovery timer remains separate.
+        runtime::hid_pause(wake_token,next_scan.saturating_duration_since(Instant::now()));
     }
     shared.set_hid(false);
 }

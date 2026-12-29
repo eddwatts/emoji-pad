@@ -5,9 +5,9 @@ $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.Window
 if (-not [Environment]::Is64BitProcess -or -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run in 64-bit PowerShell as Administrator.'
 }
-$name='EmojiPadSensorService'
-$root=Join-Path $env:ProgramFiles 'EmojiPadRustSensorService'
-$allowed=@(('"'+(Join-Path $root 'EmojiPadRustSensorService.exe')+'" --service'),('"'+(Join-Path $root 'EmojiPadSensorService.exe')+'" --service'))
+$name='PCStatsSensorService'
+$root=Join-Path $env:ProgramFiles 'PCStatsSensorServiceDev'
+$allowed=@(('"'+(Join-Path $root 'EmojiPadRustSensorService.exe')+'" --service'),('"'+(Join-Path $root 'PCStatsSensorService.exe')+'" --service'))
 $meta=Join-Path $root 'rollback.json'
 if (-not (Test-Path -LiteralPath $meta -PathType Leaf)) {throw 'No rollback metadata found.'}
 $state=Get-Content -LiteralPath $meta -Raw | ConvertFrom-Json

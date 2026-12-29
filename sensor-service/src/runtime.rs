@@ -9,10 +9,11 @@ static SERVICE:AtomicBool=AtomicBool::new(false);
 static LOG_LOCK:Mutex<()>=Mutex::new(());
 static LIFE:crate::wake::Signal=crate::wake::Signal::new();
 static USB:crate::wake::Signal=crate::wake::Signal::new();
+static HID_WAKE:crate::wake::Signal=crate::wake::Signal::new();
 static SAMPLE:crate::wake::Signal=crate::wake::Signal::new();
 static SNAPSHOT:crate::wake::Signal=crate::wake::Signal::new();
 static STOP_EVENT:OnceLock<usize>=OnceLock::new();
-const NAME:&str="EmojiPadSensorService";
+const NAME:&str="PCStatsSensorService";
 pub fn stopping()->bool{STOP.load(Ordering::Acquire)}
 pub fn generation()->u32{GEN.load(Ordering::Acquire)}
 pub fn suspended()->bool{SUSPENDED.load(Ordering::Acquire)}
@@ -21,10 +22,12 @@ pub fn pause(d:Duration){
     if !stopping(){LIFE.wait(token,d);}
 }
 pub fn usb_token()->u64{USB.token()}
-pub fn usb_changed(){USB.notify();}
+pub fn usb_changed(){USB.notify();HID_WAKE.notify();}
+pub fn hid_token()->u64{HID_WAKE.token()}
+pub fn hid_pause(token:u64,d:Duration){if !stopping(){HID_WAKE.wait(token,d);}}
 pub fn usb_pause(token:u64,d:Duration){if !stopping(){USB.wait(token,d);}}
 fn lifecycle_changed(){
-    LIFE.notify();USB.notify();SAMPLE.notify();SNAPSHOT.notify();
+    LIFE.notify();USB.notify();HID_WAKE.notify();SAMPLE.notify();SNAPSHOT.notify();
 }
 fn stop(){
     STOP.store(true,Ordering::Release);
@@ -55,11 +58,11 @@ pub fn log(s:&str){
 }
 #[derive(Clone,Debug)]
 pub struct Config{
-    pub interval:Duration,pub cpu_mode:Mode,pub nvml_fallback:bool,pub hid:bool,
+    pub interval:Duration,pub efficiency_mode:bool,pub cpu_mode:Mode,pub nvml_fallback:bool,pub hid:bool,
     pub mini_ipmi:bool,pub enroll:bool,pub pipe:bool,pub network_alias:Option<String>,
 }
 impl Default for Config{
-    fn default()->Self{Self{interval:Duration::from_secs(2),cpu_mode:Mode::Auto,nvml_fallback:true,hid:true,mini_ipmi:true,enroll:false,pipe:true,network_alias:None}}
+    fn default()->Self{Self{interval:Duration::from_secs(1),efficiency_mode:true,cpu_mode:Mode::Auto,nvml_fallback:true,hid:true,mini_ipmi:true,enroll:false,pipe:true,network_alias:None}}
 }
 impl Config{
     fn load()->Result<Self,String>{
@@ -75,6 +78,7 @@ impl Config{
             let boolean=||v.parse::<bool>().map_err(|_|format!("{k} must be true or false"));
             match k{
                 "interval_ms"=>{let n=v.parse::<u64>().map_err(|_|"Invalid interval_ms")?;if !(1000..=3000).contains(&n){return Err("interval_ms must be 1000..3000 (firmware heartbeat expiry is 6s)".into());}c.interval=Duration::from_millis(n);}
+                "efficiency_mode"=>c.efficiency_mode=boolean()?,
                 "cpu_mode"=>{c.cpu_mode=Mode::parse(v)?;if c.cpu_mode==Mode::Acpi{return Err("Use native or auto; ACPI is diagnostic only in the service".into());}}
                 "nvml_fallback"=>c.nvml_fallback=boolean()?,
                 "emojipad"=>c.hid=boolean()?,
@@ -90,14 +94,15 @@ impl Config{
 pub struct Shared{
     pub hid:AtomicBool,pub serial:AtomicBool,
     pipe_demand:Mutex<Option<Instant>>,latest:Mutex<Option<(Instant,u32,Snapshot)>>,
-    cable_readings:Mutex<Option<(Instant,[Option<u16>;2])>>,
+    latest_sequence:std::sync::atomic::AtomicU64,
+    cable_readings:Mutex<Option<(Instant,crate::protocol::CableReadings)>>,
 }
 impl Shared{
-    fn new()->Self{Self{hid:AtomicBool::new(false),serial:AtomicBool::new(false),pipe_demand:Mutex::new(None),latest:Mutex::new(None),cable_readings:Mutex::new(None)}}
-    pub fn set_cables(&self,reading:Option<[Option<u16>;2]>){
+    fn new()->Self{Self{hid:AtomicBool::new(false),serial:AtomicBool::new(false),pipe_demand:Mutex::new(None),latest:Mutex::new(None),latest_sequence:std::sync::atomic::AtomicU64::new(0),cable_readings:Mutex::new(None)}}
+    pub fn set_cables(&self,reading:Option<crate::protocol::CableReadings>){
         *self.cable_readings.lock().unwrap()=reading.map(|r|(Instant::now(),r));
     }
-    pub fn cables(&self)->Option<[Option<u16>;2]> {
+    pub fn cables(&self)->Option<crate::protocol::CableReadings> {
         if suspended(){return None;}
         self.cable_readings.lock().unwrap().as_ref()
            .filter(|(t,_)|t.elapsed()<Duration::from_secs(5)).map(|(_,v)|*v)
@@ -121,6 +126,7 @@ impl Shared{
             SNAPSHOT.wait(token,left);
         }
     }
+    pub fn latest_sequence(&self)->u64{self.latest_sequence.load(Ordering::Acquire)}
     pub fn latest(&self)->Option<Snapshot>{
         if suspended(){return None;}
         self.latest.lock().unwrap().as_ref().filter(|(t,g,_)|t.elapsed()<Duration::from_secs(5)&&*g==generation()).map(|(_,_,s)|s.clone())
@@ -222,6 +228,7 @@ pub fn console()->Result<(),String>{
 fn run(config:Config)->Result<(),String>{
     let _instance=instance()?;
     log(&format!("Rust sensor service {} started: {config:?}",env!("CARGO_PKG_VERSION")));
+    crate::win::configure_efficiency(config.efficiency_mode);
     if SERVICE.load(Ordering::Relaxed){
         if let Err(e)=crate::usb::publish_rom_policy(!config.mini_ipmi||!config.enroll){log(&e);}
     }
@@ -264,7 +271,11 @@ fn run(config:Config)->Result<(),String>{
                 if !SERVICE.load(Ordering::Relaxed){
                     log(&format!("CPU {:?}% {:?} C | GPU {:?}% {:?} C | RAM {:?} GiB | VRAM {:?} GiB | down/up {:?}/{:?} MiB/s | {}",sample.cpu_load,sample.cpu_temp,sample.gpu_load,sample.gpu_temp,sample.ram,sample.vram,sample.down,sample.up,crate::win::own_memory()));
                 }
-                if gen==generation()&&!suspended(){*shared.latest.lock().unwrap()=Some((Instant::now(),gen,sample));SNAPSHOT.notify();}
+                if gen==generation()&&!suspended(){
+                    *shared.latest.lock().unwrap()=Some((Instant::now(),gen,sample));
+                    shared.latest_sequence.fetch_add(1,Ordering::Release);
+                    SNAPSHOT.notify();HID_WAKE.notify();
+                }
             }
         }else if demand_at.elapsed()>Duration::from_secs(120){sampler=None;shared.clear();}
         if report_at.elapsed()>=Duration::from_secs(60){

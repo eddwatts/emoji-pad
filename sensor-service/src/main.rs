@@ -29,7 +29,7 @@ fn main() {
         Some("--service") if args.len()==1=>runtime::dispatch(),
         Some("--list-devices") if args.len()==1=>usb::list_devices(),
         Some("--console") if args.len()==1=>runtime::console(),
-        _=>{println!("EmojiPad Rust Sensor Service {}\n  --console       run telemetry until Ctrl+C\n  --service       Windows SCM entry point\n  --list-devices  metadata only, no serial opens\n  --probe --help  original standalone diagnostics",env!("CARGO_PKG_VERSION"));Ok(())}
+        _=>{println!("PC Stats Rust Sensor Service {}\n  --console       run telemetry until Ctrl+C\n  --service       Windows SCM entry point\n  --list-devices  metadata only, no serial opens\n  --probe --help  original standalone diagnostics",env!("CARGO_PKG_VERSION"));Ok(())}
     };
     if let Err(e)=result {eprintln!("{e}");std::process::exit(1);}
 }
