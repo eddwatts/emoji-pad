@@ -1,4 +1,13 @@
 #define AppVersion "0.11.11"
+#ifndef SharedSensorVersion
+  #error "Use Build-Installer.ps1 to set shared service metadata"
+#endif
+#ifndef SharedSensorHash
+  #error "Missing shared installer hash"
+#endif
+#ifndef SharedManagerHash
+  #error "Missing shared preflight hash"
+#endif
 #define PawnHash "1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032"
 
 [Setup]
@@ -38,7 +47,7 @@ Name: "full"; Description: "Full EmojiPad (Studio, tray and sensor service)"
 Name: "serviceonly"; Description: "Sensor service only (PC Stats display / Mini-IPMI)"
 
 [Components]
-Name: "sensor"; Description: "EmojiPad Sensor Service"; Types: full serviceonly; Flags: fixed
+Name: "sensor"; Description: "Shared PC Stats Sensor Service"; Types: full serviceonly; Flags: fixed
 Name: "desktop"; Description: "Studio, tray and firmware maintenance"; Types: full; Flags: fixed
 
 [Tasks]
@@ -60,7 +69,8 @@ Source: "payload\App\Firmware\EmojiPad-JC4827W543C.epfw"; DestDir: "{app}\Firmwa
 Source: "payload\App\Firmware\version.txt"; DestDir: "{app}\Firmware"; Flags: ignoreversion; Components: desktop
 Source: "..\README_STAGE10E_FACTORY.md"; DestDir: "{app}\setup"; Flags: ignoreversion; Components: desktop
 ; Staging files, not the running LocalSystem executable.
-Source: "payload\SensorService\*"; DestDir: "{app}\setup\SensorService"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "payload\SharedSensorService\PCStatsSensorServiceSetup.exe"; Flags: dontcopy
+Source: "payload\SharedSensorService\SharedServiceManager.ps1"; Flags: dontcopy
 Source: "Manage-Install.ps1"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\assets\EmojiPad.ico"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\README_STAGE11F_INSTALLER_UPDATES.md"; DestDir: "{app}\setup"; Flags: ignoreversion
@@ -92,6 +102,7 @@ var
   InstalledVersion: String;
   ExistingFull: Boolean;
   DowngradeConfirmed: Boolean;
+  LegacyApproved: Boolean;
 
 { Numeric release comparison, not lexicographic. Reject unexpected formats. }
 function VersionNumber(const Value: String): Int64;
@@ -147,7 +158,7 @@ begin
   if InstalledVersion <> '' then
     WizardForm.WelcomeLabel2.Caption := 'Installed version: ' + InstalledVersion + #13#10 +
       'Installer version: {#AppVersion}' + #13#10#13#10 +
-      'Your saved decks and settings will be retained. The service is replaced safely if necessary.';
+      'Your saved decks and settings will be retained. The separately installed shared service is kept or upgraded if necessary.';
 end;
 
 { Shared by install, upgrade and uninstall. Inno 7 changed Exec's WOW64
@@ -160,6 +171,8 @@ begin
   else Log(S);
   if Pos('EMOJIPAD_ERROR: ', S) = 1 then
     ManagerError := Copy(S, Length('EMOJIPAD_ERROR: ') + 1, 1200);
+  if Pos('PCSTATS_ERROR: ', S) = 1 then
+    ManagerError := Copy(S, Length('PCSTATS_ERROR: ') + 1, 1200);
   ManagerTail := ManagerTail + #13#10 + S;
   if Length(ManagerTail) > 1200 then
     ManagerTail := Copy(ManagerTail, Length(ManagerTail) - 1199, 1200);
@@ -207,6 +220,57 @@ begin
   Log(ManagerDetail);
 end;
 
+function HasParam(const Wanted: String): Boolean;
+var I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Wanted) = 0 then
+    begin
+      Result := True;
+      exit;
+    end;
+end;
+
+function SharedPreflight(): String;
+var Code: Integer; Args, Script: String;
+begin
+  Result := '';
+  if not Manager(ExpandConstant('{tmp}\Manage-Install.ps1'), '-Mode SharedServiceStatus -TargetVersion {#SharedSensorVersion}', Code) then
+  begin
+    Result := 'Unable to check existing shared service. ' + ManagerDetail;
+    exit;
+  end;
+  if Code = 10 then exit;
+  if Code <> 0 then
+  begin
+    Result := 'Shared service check refused. ' + ManagerDetail;
+    exit;
+  end;
+  if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\EmojiPadSensorService') and not LegacyApproved then
+  begin
+    if HasParam('/MIGRATELEGACY') then LegacyApproved := True
+    else if not WizardSilent then
+      LegacyApproved := SuppressibleMsgBox('Setup will migrate the recognised legacy EmojiPadSensorService to the independent PCStatsSensorService, preserving settings. Telemetry is briefly unavailable; make sure the PC is safe. Continue?', mbConfirmation, MB_YESNO, IDNO) = IDYES;
+    if not LegacyApproved then
+    begin
+      Result := 'Legacy service migration not approved. No service changes.';
+      exit;
+    end;
+  end;
+  ExtractTemporaryFile('SharedServiceManager.ps1');
+  Script := ExpandConstant('{tmp}\SharedServiceManager.ps1');
+  if CompareText(GetSHA256OfFile(Script), '{#SharedManagerHash}') <> 0 then
+  begin
+    Result := 'Shared service preflight checksum failed.';
+    exit;
+  end;
+  Args := '-Mode Preflight -TargetVersion {#SharedSensorVersion}';
+  if LegacyApproved then Args := Args + ' -AllowLegacyMigration';
+  if not Manager(Script, Args, Code) or (Code <> 0) then
+    Result := 'Shared service preflight refused. ' + ManagerDetail;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
@@ -242,7 +306,11 @@ begin
     Result := 'Could not run the EmojiPad installation preflight.' + #13#10 + ManagerDetail;
     exit;
   end;
-  if Code = 0 then exit;
+  if Code = 0 then
+  begin
+    Result := SharedPreflight();
+    exit;
+  end;
   { Request a close only when preflight specifically identifies open apps. }
   if not WizardSilent and (Pos('Save work and close both EmojiPad trays', ManagerDetail) > 0) then
   begin
@@ -252,7 +320,11 @@ begin
         Log('Graceful close request could not run; preflight will check again.')
       else if Code <> 0 then Log('Graceful close not completed; preflight will check again.');
       if Manager(ExpandConstant('{tmp}\Manage-Install.ps1'), '-Mode Preflight', Code) then
-        if Code = 0 then exit;
+        if Code = 0 then
+        begin
+          Result := SharedPreflight();
+          exit;
+        end;
     end;
   end;
   Result := 'Preflight refused the install.' + #13#10 + ManagerDetail;
@@ -300,21 +372,34 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  CpuMode: String;
+  CpuMode, SetupFile, Args: String;
   Code: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
-    CpuMode := PawnMode();
-    WizardForm.StatusLabel.Caption := 'Configuring and checking the EmojiPad sensor service...';
-    if not Manager(ExpandConstant('{app}\setup\Manage-Install.ps1'), '-Mode Install -CpuMode ' + CpuMode, Code) then
-      RaiseException('Could not start sensor service setup. Installation incomplete; no automatic retry.' + #13#10 + ManagerDetail)
-    else if Code <> 0 then
-      RaiseException('Sensor service setup failed. The previous service path was retained/restored where possible. See the installation guide and service logs before retrying.' + #13#10 + ManagerDetail);
-    { Retire the obsolete staging copy, not the rollback slot. }
-    if FileExists(ExpandConstant('{app}\setup\SensorService\EmojiPadRustSensorService.exe')) then
-      if not DeleteFile(ExpandConstant('{app}\setup\SensorService\EmojiPadRustSensorService.exe')) then
-        Log('Old staged service executable could not be removed.');
+    if not Manager(ExpandConstant('{app}\setup\Manage-Install.ps1'), '-Mode SharedServiceStatus -TargetVersion {#SharedSensorVersion}', Code) then
+      RaiseException('Could not recheck the shared service. ' + ManagerDetail);
+    if Code = 10 then
+      Log('Existing shared service is current or newer; no downgrade or restart.')
+    else
+    begin
+      if Code <> 0 then RaiseException('Shared service check refused. ' + ManagerDetail);
+      CpuMode := PawnMode();
+      WizardForm.StatusLabel.Caption := 'Installing the independent PC Stats Sensor Service...';
+      ExtractTemporaryFile('PCStatsSensorServiceSetup.exe');
+      SetupFile := ExpandConstant('{tmp}\PCStatsSensorServiceSetup.exe');
+      if CompareText(GetSHA256OfFile(SetupFile), '{#SharedSensorHash}') <> 0 then
+        RaiseException('Shared service installer checksum failed.');
+      Args := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="' + ExpandConstant('{app}\setup\shared-service-install.log') + '"';
+      if CpuMode = 'native' then Args := Args + ' /CPUMODE=NATIVE';
+      if LegacyApproved then Args := Args + ' /MIGRATELEGACY';
+      if not Exec(SetupFile, Args, ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+        RaiseException('Could not start the shared Sensor Service installer.')
+      else if Code <> 0 then
+        RaiseException('Shared service installation failed. Review the shared-service-install.log and migration receipt. The installer does not retry automatically.');
+      if not Manager(ExpandConstant('{app}\setup\Manage-Install.ps1'), '-Mode SharedServiceStatus -TargetVersion {#SharedSensorVersion}', Code) or (Code <> 10) then
+        RaiseException('Shared service did not pass its final check. Review the service state and migration receipt before retrying. ' + ManagerDetail);
+    end;
     { Only retire exact former desktop files after successful service configuration. }
     if WizardIsComponentSelected('desktop') then
     begin
@@ -353,8 +438,8 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     if not Manager(ExpandConstant('{app}\setup\Manage-Install.ps1'), '-Mode Uninstall', Code) then
-      RaiseException('Could not run the service removal step. Uninstall stopped.' + #13#10 + ManagerDetail)
+      RaiseException('Could not check app removal. Uninstall stopped.' + #13#10 + ManagerDetail)
     else if Code <> 0 then
-      RaiseException('Service removal refused. Uninstall stopped.' + #13#10 + ManagerDetail);
+      RaiseException('App removal check refused. Uninstall stopped.' + #13#10 + ManagerDetail);
   end;
 end;

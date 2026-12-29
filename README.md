@@ -90,7 +90,7 @@ No separate Arduino or Pico is required; the ESP32-S3 is already on the display.
 | Component | Version |
 |---|---|
 | Windows installer, tray and Studio | 0.11.11 (stats units update) |
-| Windows sensor service | 0.3.9 (shared repository, pinned by `sensor-service.version`) |
+| Windows sensor service | 0.3.10 (shared repository; Windows service `PCStatsSensorService`) |
 | Full EmojiPad C and R firmware | 10.17.3, same version with explicit board identity |
 | PC Stats display-only firmware | 0.6.1 |
 | Enclosure | Configurable flat/angled and screwed/screwless OpenSCAD design |
@@ -99,7 +99,7 @@ No separate Arduino or Pico is required; the ESP32-S3 is already on the display.
 
 ### 1. Install the Windows software
 
-The shared Rust service is maintained in [PC Stats Sensor Service](https://github.com/eddwatts/PC-Stats-SensorService). Full EmojiPad Setup bundles it from a pinned tagged source; service-only users can download the standalone installer from the [shared releases](https://github.com/eddwatts/PC-Stats-SensorService/releases) once published. See [shared build instructions](SHARED-SENSOR-SERVICE.md).
+The shared Rust service is maintained in [PC Stats Sensor Service](https://github.com/eddwatts/PC-Stats-SensorService). Full EmojiPad Setup bundles the pinned canonical standalone setup and can migrate recognised legacy `EmojiPadSensorService` installations with approval. Uninstalling EmojiPad leaves the shared service available to other projects. Service-only users can download the standalone installer from the [shared releases](https://github.com/eddwatts/PC-Stats-SensorService/releases) once published. See [shared build instructions](SHARED-SENSOR-SERVICE.md).
 
 Use the matching Windows x64 installer from the project's Releases page when published, or [build locally](#build-from-source). The current source produces `EmojiPad-Rust-Setup-0.11.11-win-x64.exe`.
 
