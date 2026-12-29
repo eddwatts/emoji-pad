@@ -121,11 +121,15 @@ fn stamp(root:&Path)->Result<Stamp>{
     }
     Ok(result)
 }
-pub struct Worker{alive:Arc<AtomicBool>,selected:Arc<AtomicU8>,status:Arc<Mutex<String>>,storage:Arc<Mutex<String>>,thread:Option<JoinHandle<()>>}
+pub struct Worker{alive:Arc<AtomicBool>,selected:Arc<AtomicU8>,status:Arc<Mutex<String>>,storage:Arc<Mutex<String>>,history:Arc<Mutex<cdc::HistoryState>>,thread:Option<JoinHandle<()>>}
 impl Worker{
-    pub fn new(candidate:Candidate,link:Link,enabled:Arc<AtomicBool>,sd_requested:Arc<AtomicBool>,maintenance:Arc<AtomicBool>,visible_reporting:bool)->std::io::Result<Self>{
+    pub fn new(candidate:Candidate,link:Link,enabled:Arc<AtomicBool>,sd_requested:Arc<AtomicBool>,history_requested:Arc<Mutex<Option<cdc::HistoryRequest>>>,maintenance:Arc<AtomicBool>,visible_reporting:bool)->std::io::Result<Self>{
         let alive=Arc::new(AtomicBool::new(true));let selected=Arc::new(AtomicU8::new(0));let status=Arc::new(Mutex::new(if enabled.load(Ordering::Acquire){"Automatic sync — checking approved deck"}else{"Paused — resume automatic sync in tray menu"}.into()));
         let storage=Arc::new(Mutex::new("Waiting for initial SD-card reading".to_string()));
+        let history=Arc::new(Mutex::new(cdc::HistoryState::default()));
+        let history_status=history.clone();
+        // Requests are tied to a verified connection epoch.
+        *history_requested.lock().unwrap()=None;
         sd_requested.store(true,Ordering::Release);
         let(a,s,t,sd)=(alive.clone(),selected.clone(),status.clone(),storage.clone());
         let thread=thread::Builder::new().name("EmojiPad CDC deck sync".into()).spawn(move||{
@@ -162,6 +166,22 @@ impl Worker{
                             },
                             Ok(None)=>{}, // wait for the active publication/transfer
                             Err(e)=>{sd_requested.store(false,Ordering::Release);*sd.lock().unwrap()=format!("SD reading unavailable: {e}");next_sd=Instant::now()+Duration::from_secs(5);},
+                        }
+                    }
+                }
+                if !maintenance.load(Ordering::Acquire)&&history_requested.lock().unwrap().is_some(){
+                    if let Ok(Some(_publication))=live_publish::Lock::try_acquire(){
+                        let request=history_requested.lock().unwrap().clone();
+                        if let Some(request)=request{
+                            let active=||a.load(Ordering::Acquire)&&!maintenance.load(Ordering::Acquire)&&crate::engine::interactive_desktop()&&
+                                link.approval()==Some((request.serial.clone(),request.epoch))&&request.serial==candidate.serial;
+                            if active(){
+                                let mut result=history_status.lock().unwrap().clone();
+                                {let mut status=history_status.lock().unwrap();status.busy=true;status.notice="Reading recording history…".into();}
+                                if let Err(e)=cdc::history(&candidate,&request,&mut result,&active,&|percent|{history_status.lock().unwrap().notice=format!("Downloading CSV: {percent}%");}){result.notice=format!("History: {e}");}
+                                result.busy=false;*history_status.lock().unwrap()=result;
+                            }
+                            *history_requested.lock().unwrap()=None;
                         }
                     }
                 }
@@ -262,10 +282,11 @@ impl Worker{
                 }
             }
         })?;
-        Ok(Self{alive,selected,status,storage,thread:Some(thread)})
+        Ok(Self{alive,selected,status,storage,history,thread:Some(thread)})
     }
     pub fn page(&self,id:u8){self.selected.store(id,Ordering::Release)}
     pub fn status(&self)->String{self.status.lock().unwrap().clone()}
+    pub fn history(&self)->cdc::HistoryState{self.history.lock().unwrap().clone()}
     pub fn storage(&self)->String{self.storage.lock().unwrap().clone()}
 }
 impl Drop for Worker{fn drop(&mut self){self.alive.store(false,Ordering::Release);if let Some(t)=self.thread.take(){let _=t.join();}}}

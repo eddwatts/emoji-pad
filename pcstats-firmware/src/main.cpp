@@ -1,10 +1,11 @@
-// EmojiPad PC Stats 0.6.1 - 10m default graphs, 12h log, touch calibration.
+// PC Stats Display 0.6.3 - 10m default graphs, 12h log, touch calibration.
 // Existing USB HID telemetry unchanged. No PC sensor-service changes.
 #include <Arduino.h>
 #include <FS.h> // Arduino USB framework's transitive header dependency.
 #include <cstring>
 #include <Preferences.h>
 #include "temperature_units.h"
+#include "cable_gap.h"
 #include <Arduino_GFX_Library.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
@@ -40,6 +41,21 @@ static pcstats::PersistentLog flashLog;
 static pcstats::PersistentSnapshot savedCsv;
 static pcstats::HistoryEntry* historyStore = nullptr;
 static bool logHealthy = false;
+static uint32_t nextLogRetryMs = 0;
+static constexpr uint32_t LOG_RETRY_INTERVAL_MS = 5000u;
+static void noteLogFailure(uint32_t now) {
+  logHealthy=false;
+  nextLogRetryMs=now+LOG_RETRY_INTERVAL_MS;
+}
+static void retryLog(uint32_t now) {
+  if(logHealthy || int32_t(now-nextLogRetryMs)<0) return;
+  // A failed record must not permanently disable logging. The journal knows
+  // how to rotate away from torn slots while preserving earlier valid records.
+  if(flashLog.ready()) logHealthy=flashLog.recover();
+  else logHealthy=logPartition.begin() && flashLog.begin(logPartition) &&
+                  flashLog.boot(now,static_cast<uint16_t>(esp_reset_reason()));
+  if(!logHealthy) nextLogRetryMs=now+LOG_RETRY_INTERVAL_MS;
+}
 static bool exportMemoryOk = false;
 enum class ExportState { Idle, Copying, Sending };
 static ExportState exportState = ExportState::Idle;
@@ -47,11 +63,13 @@ static uint32_t csvBoot = 0;
 static uint32_t lastGraphRefreshMs = 0;
 static lv_obj_t* resetDialog = nullptr;
 static bool shownLogHealthy = true;
+static uint8_t shownCableFaults=0;
+static bool shownCableGapWarning=false;
 static size_t csvLineIndex = 0;
 static size_t csvLineSize = 0;
 static size_t csvLineOffset = 0;
 static char csvLine[pcstats::PersistentSnapshot::MAX_LINE];
-static char command[24] = {};
+static char command[32] = {};
 static uint8_t commandLength = 0;
 static bool commandOverflow = false;
 static HistoryGraph graph(history);
@@ -60,6 +78,9 @@ static pad_telemetry::Sample latest{};
 static lv_obj_t *statusLabel = nullptr,*hostLabel=nullptr;
 static pcstats_ext::CableSample lastCables{};
 static bool seenCables=false;
+static pcstats::CableGap cableGap;
+static uint8_t previousCableFaults=0;
+static bool previousGapWarning=false;
 static uint32_t lastCableLogMs=0;
 static uint8_t lastCableLogValid=0;
 static char hostTitle[37]="PC STATUS";
@@ -87,6 +108,21 @@ static bool setTemperatureUnit(pcstats_units::TemperatureUnit next){
   graph.setUnit(next);
   return true;
 }
+static void loadCableBaseline(){
+  Preferences prefs;
+  if(prefs.begin("pcstatsui",true)){
+    cableGap.baseline(prefs.getUShort("cableBase",0xffff));
+    prefs.end();
+  }
+}
+static bool saveCableBaseline(uint16_t baseline){
+  Preferences prefs;
+  if(!prefs.begin("pcstatsui",false))return false;
+  const bool written=prefs.putUShort("cableBase",baseline)==sizeof(uint16_t);
+  prefs.end();
+  if(written)cableGap.baseline(baseline);
+  return written;
+}
 static bool backlight = false;
 static bool initialPaint = true;
 static pcstats::Phase shownPhase = pcstats::Phase::Waiting;
@@ -99,7 +135,7 @@ static void openCalibration();
 // Other commands are acknowledged explicitly only when requested.
 static bool newRecording() {
   if(!logHealthy || exportState != ExportState::Idle) return false;
-  if(!flashLog.newRun(millis())) { logHealthy=false; return false; }
+  if(!flashLog.newRun(millis())) { noteLogFailure(millis()); return false; }
   if(historyStore) history.attach(historyStore,pcstats::HISTORY_CAPACITY);
   return true;
 }
@@ -133,6 +169,24 @@ static void checkCsvCommand() {
         } else if(strcmp(command,"units")==0 && exportState==ExportState::Idle) {
           statsCdc.print(temperatureUnit==pcstats_units::TemperatureUnit::Fahrenheit?
                         "UNITS FAHRENHEIT\r\n":"UNITS CELSIUS\r\n");
+        } else if(strcmp(command,"cablebaseline")==0 && exportState==ExportState::Idle) {
+          const bool both=seenCables && pcstats_ext::fresh(millis(),lastCables.received) &&
+                          lastCables.valid==3 && !lastCables.faults;
+          if(!both)statsCdc.print("ERROR two valid cable sensors required\r\n");
+          else {
+            const uint16_t a=lastCables.values[0],b=lastCables.values[1];
+            const uint16_t baseline=a>b?a-b:b-a;
+            statsCdc.print(saveCableBaseline(baseline)?"OK CABLE BASELINE SAVED\r\n":
+                                                    "ERROR NVS write\r\n");
+          }
+        } else if(strcmp(command,"cablebaseline clear")==0 && exportState==ExportState::Idle){
+          statsCdc.print(saveCableBaseline(0xffff)?"OK CABLE BASELINE CLEARED\r\n":
+                                                   "ERROR NVS write\r\n");
+        } else if(strcmp(command,"cablestatus")==0 && exportState==ExportState::Idle){
+          statsCdc.printf("CABLE GAP current=%.1fC baseline=%s limit=%.1fC warning=%d\r\n",
+                  double(cableGap.gap())/10.0,
+                  cableGap.baseline()==0xffff?"unset":"set",
+                  double(cableGap.threshold())/10.0,int(cableGap.warning()));
         } else if(strcmp(command,"newrun confirm")==0 && exportState==ExportState::Idle) {
           if(newRecording()) statsCdc.print("OK NEW_RUN\r\n");
           else statsCdc.print("ERROR unable to start new run\r\n");
@@ -340,7 +394,11 @@ static void buildDashboard() {
 static bool render(pcstats::Phase phase) {
   bool dirty = initialPaint;
   const bool sensors = state.hasSensors();
-  if (initialPaint || phase != shownPhase || sensors != shownSensors || logHealthy != shownLogHealthy) {
+  const uint8_t cableFaults=(phase==pcstats::Phase::Live && seenCables &&
+     pcstats_ext::fresh(millis(),lastCables.received))?lastCables.faults:0;
+  const bool cableGapWarning=cableGap.warning();
+  if (initialPaint || phase != shownPhase || sensors != shownSensors || logHealthy != shownLogHealthy ||
+      cableFaults!=shownCableFaults || cableGapWarning!=shownCableGapWarning) {
     const char *message = "WAIT";
     uint32_t color = 0xE9B65B;
     if (phase == pcstats::Phase::Live) {
@@ -351,6 +409,8 @@ static bool render(pcstats::Phase phase) {
       color = 0xEC6464;
     }
     if(!logHealthy) { message="LOG ERR"; color=0xEC6464; }
+    if(cableFaults) {message=(cableFaults==3)?"AB FAULT":((cableFaults&1)?"A FAULT":"B FAULT");color=0xFF5555;}
+    else if(cableGapWarning){message="GAP!";color=0xFF8855;}
     lv_label_set_text(statusLabel, message);
     lv_obj_set_style_text_color(statusLabel, lv_color_hex(color), 0);
       lv_obj_set_pos(statusLabel, 260, 5);
@@ -358,9 +418,12 @@ static bool render(pcstats::Phase phase) {
     shownPhase = phase;
     shownSensors = sensors;
     shownLogHealthy=logHealthy;
+    shownCableFaults=cableFaults;
+    shownCableGapWarning=cableGapWarning;
     dirty = true;
   }
-  dirty=dashboard.render(latest,identities,phase==pcstats::Phase::Live)||dirty;
+  dirty=dashboard.render(latest,identities,phase==pcstats::Phase::Live,
+                         cableFaults,cableGapWarning)||dirty;
   initialPaint = false;
   return dirty;
 }
@@ -416,13 +479,17 @@ void setup() {
   }
   logHealthy=logPartition.begin() && flashLog.begin(logPartition) &&
              flashLog.boot(millis(),static_cast<uint16_t>(esp_reset_reason()));
+  if(!logHealthy) noteLogFailure(millis());
   buildDashboard();
   loadTemperatureUnit();
+  loadCableBaseline();
   if(!touch.begin(disp)) fatalDisplay("Touch controller failed");
   state = pcstats::DisplayState(millis()); // Waiting grace begins at first paint.
 }
 
 void loop() {
+  // Retry failed flash writes at a bounded rate; never disable logging forever.
+  retryLog(millis());
   // Incoming host commands are independent of HID sensor readings.
   checkCsvCommand();
   PadTelemetryHID::HostFrame name{};
@@ -433,11 +500,23 @@ void loop() {
   }
   PadTelemetryHID::ClockFrame clock{};
   if(telemetry.takeClock(clock) && logHealthy){
-    if(!flashLog.timeSync(clock.received,clock.epochMs))logHealthy=false;
+    if(!flashLog.timeSync(clock.received,clock.epochMs)) noteLogFailure(clock.received);
   }
   PadTelemetryHID::CableFrame cable{};
   if(telemetry.takeCables(cable)){
     lastCables=cable;seenCables=true;
+    // Apply the new validity immediately, even between normal E3 reports.
+    latest.valid&=uint8_t(~0xc0u);
+    for(unsigned i=0;i<2;++i){
+      if(cable.valid&(1u<<i)){
+        latest.valid|=uint8_t(1u<<(6+i));latest.values[6+i]=cable.values[i];
+      }
+    }
+    const uint8_t newlyFaulty=uint8_t(cable.faults&~previousCableFaults);
+    if(newlyFaulty && logHealthy &&
+       !flashLog.event(pcstats::LOG_CABLE_FAULT,cable.received,newlyFaulty))
+      noteLogFailure(cable.received);
+    previousCableFaults=cable.faults;
   }
   PadTelemetryHID::Frame frame{};
   bool updated=false;
@@ -445,18 +524,24 @@ void loop() {
     // This records a PC-service recovery even when the ESP32 never restarted.
     if(everHadTelemetry && (previousTelemetryPhase==pcstats::Phase::Lost ||
                              previousTelemetryPhase==pcstats::Phase::Asleep) && logHealthy) {
-      if(!flashLog.event(pcstats::LOG_TELEMETRY_RESUMED,frame.received,0)) logHealthy=false;
+      if(!flashLog.event(pcstats::LOG_TELEMETRY_RESUMED,frame.received,0)) noteLogFailure(frame.received);
     }
     everHadTelemetry=true;
     latest=frame.sample;
-    pcstats_ext::applyCables(latest,lastCables,seenCables,millis());
+    if(seenCables && pcstats_ext::fresh(frame.received,lastCables.received)){
+      for(unsigned i=0;i<2;++i){
+        if(lastCables.valid&(1u<<i)){
+          latest.valid|=1u<<(6+i);latest.values[6+i]=lastCables.values[i];
+        }
+      }
+    }
     state.receive(frame.sample,frame.received); // Six core channels control live status.
     if(history.record(latest,frame.received) && logHealthy){
-      if(!flashLog.sample(latest,frame.received)) logHealthy=false;
+      if(!flashLog.sample(latest,frame.received)) noteLogFailure(frame.received);
       else if((latest.valid&0xC0) &&
               (!lastCableLogMs || uint32_t(frame.received-lastCableLogMs)>=15000u ||
                uint8_t(latest.valid&0xC0)!=lastCableLogValid)){
-        if(!flashLog.sampleCables(latest,frame.received))logHealthy=false;
+        if(!flashLog.sampleCables(latest,frame.received)) noteLogFailure(frame.received);
         else{lastCableLogMs=frame.received?frame.received:1;
              lastCableLogValid=uint8_t(latest.valid&0xC0);}
       }
@@ -474,16 +559,20 @@ void loop() {
   if(seenCables && !pcstats_ext::fresh(now,lastCables.received)){
     // A stopped Mini IPMI or service must never leave an old cable temperature on screen.
     seenCables=false;
-    lastCables.valid=0;
+    lastCables.valid=0;lastCables.faults=0;
+    previousCableFaults=0;
+    latest.valid&=uint8_t(~0xC0u);
   }
-  // An E7-only update, including an explicit invalid mask, must immediately clear
-  // or replace the optional channels even if no new E3 arrived this iteration.
-  pcstats_ext::applyCables(latest,lastCables,seenCables,now);
   history.expire(now);
   auto phase = state.poll(now);
+  cableGap.update(latest,phase==pcstats::Phase::Live && seenCables &&
+                  pcstats_ext::fresh(now,lastCables.received),now);
+  if(cableGap.warning()&&!previousGapWarning && logHealthy &&
+     !flashLog.event(pcstats::LOG_CABLE_GAP,now,cableGap.gap()))noteLogFailure(now);
+  previousGapWarning=cableGap.warning();
   if(everHadTelemetry && previousTelemetryPhase==pcstats::Phase::Live &&
      (phase==pcstats::Phase::Lost || phase==pcstats::Phase::Asleep) && logHealthy) {
-    if(!flashLog.event(pcstats::LOG_TELEMETRY_LOST,now,0)) logHealthy=false;
+    if(!flashLog.event(pcstats::LOG_TELEMETRY_LOST,now,0)) noteLogFailure(now);
   }
   previousTelemetryPhase=phase;
   touch.pollCalibration();

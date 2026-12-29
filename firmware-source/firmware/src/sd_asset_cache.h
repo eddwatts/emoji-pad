@@ -11,7 +11,9 @@ namespace sd_asset_cache {
   #endif
   void begin(); // Never formats a card or changes files outside /emojipad
   bool available();
-  bool idleForStats(); // share the existing mount; no stats IO during asset work
+  bool idleForStats(); // share the existing mount; no ordinary stats IO during asset work
+// Safe between CDC commands: queued assets may wait, but no SD file may be open.
+bool idleForEmergencyStats();
   void printDiagnostics(); // call only when binary CDC has released Serial
   uint32_t capacityMiB();
   uint32_t freeMiB();

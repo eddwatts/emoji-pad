@@ -2,6 +2,7 @@
 #include <lvgl.h>
 #include <stdio.h>
 #include "history.h"
+#include "graph_bins.h"
 #include "telemetry_identity.h"
 #include "temperature_units.h"
 
@@ -88,6 +89,10 @@ class HistoryGraph {
     lv_obj_set_style_border_width(chart_,0,0);
     lv_obj_set_style_pad_all(chart_,5,0);
     lv_chart_set_type(chart_,LV_CHART_TYPE_LINE);
+    // LVGL 9.6: sample markers are INDICATOR, series lines are ITEMS.
+    // A zero marker size removes circles without removing the plotted line.
+    lv_obj_set_style_size(chart_,0,0,LV_PART_INDICATOR);
+    lv_obj_set_style_line_width(chart_,2,LV_PART_ITEMS);
     lv_chart_set_point_count(chart_,PLOT_POINTS);
     lv_chart_set_div_line_count(chart_,4,4);
     lv_chart_set_axis_range(chart_,LV_CHART_AXIS_PRIMARY_Y,0,1200);
@@ -188,7 +193,9 @@ class HistoryGraph {
       if(age>rangeMs_ || !(entry.valid&(1u<<sensor_))) continue;
       // 241 display bins: up to 3 minutes/bin at 12h; raw readings retained.
       const unsigned point=unsigned((uint64_t(rangeMs_-age)*(PLOT_POINTS-1)) / rangeMs_);
-      y[point]=temp?pcstats_units::displayTenths(entry.values[sensor_],unit_):entry.values[sensor_];
+      const int32_t next=temp?pcstats_units::displayTenths(entry.values[sensor_],unit_):entry.values[sensor_];
+      // Match the standalone graph: retain temperature peaks in display bins.
+      y[point]=pcstats::chartBin(y[point],next,temp,LV_CHART_POINT_NONE);
       if(temp && entry.values[sensor_]>high) high=entry.values[sensor_];
     }
     if(temp) high=((high+199)/200)*200; // integer 20 C grid steps

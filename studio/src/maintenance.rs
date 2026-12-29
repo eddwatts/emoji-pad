@@ -175,10 +175,12 @@ pub fn save_report(path:&Path,reviewed:&str)->Result<()>{
     if !reviewed.starts_with("EmojiPad maintenance report\n")||reviewed.len()>65536{return Err("Collect a diagnostic snapshot first".into())}
     write(path,reviewed.as_bytes())
 }
-pub fn open_folder(logs:bool)->Result<()>{
+pub fn open_folder(logs:bool)->Result<()>{open_named_folder(if logs{Some("firmware-logs")}else{None})}
+pub fn open_history_folder()->Result<()>{open_named_folder(Some("stats-history"))}
+fn open_named_folder(name:Option<&str>)->Result<()>{
     use std::{os::windows::ffi::OsStrExt,ffi::c_void};
     #[link(name="shell32")]extern "system"{fn ShellExecuteW(h:*mut c_void,verb:*const u16,file:*const u16,params:*const u16,dir:*const u16,show:i32)->isize;}
-    let mut p=data_dir()?;if logs{p=p.join("firmware-logs");}
+    let mut p=data_dir()?;if let Some(name)=name{p=p.join(name);}
     fs::create_dir_all(&p).map_err(|e|e.to_string())?;
     ordinary_dir(&p)?;
     let w:Vec<u16>=p.as_os_str().encode_wide().chain(Some(0)).collect();let verb=crate::wide("open");

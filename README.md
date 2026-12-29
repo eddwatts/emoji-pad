@@ -68,13 +68,13 @@ Check the PCB/module markings before purchasing or flashing. Similar-looking dis
 
 | Board | Touch controller | Full EmojiPad firmware | PC Stats firmware |
 |---|---|---|---|
-| **JC4827W543C** | GT911 capacitive | 10.17.3 (`jc4827w543c`) | 0.6.1 (`pcstats_c`) |
-| **JC4827W543R** | XPT2046 resistive | 10.17.3 (`jc4827w543r`) | 0.6.1 (`pcstats_r`) |
-| **JC4827W543N** | No touch | Not supported | 0.6.1 (`pcstats`), intended compatible; physical N-board validation pending |
+| **JC4827W543C** | GT911 capacitive | 10.17.4 (`jc4827w543c`) | 0.6.3-preview.2 (`pcstats_c`) |
+| **JC4827W543R** | XPT2046 resistive | 10.17.4 (`jc4827w543r`) | 0.6.3-preview.2 (`pcstats_r`) |
+| **JC4827W543N** | No touch | Not supported | 0.6.3-preview.2 (`pcstats`), intended compatible; physical N-board validation pending |
 
 The C version is recommended for frequent tapping. The R version supports the same functions with resistive touch and calibration. The N version needs no touch controller, making it suitable for a fixed status display, subject to matching the LCD and pinout.
 
-PC Stats 0.6.1 has separate C/R touch builds (tap-to-view graphs) and an N/no-touch build. Full EmojiPad uses a board-specific C or R build and records to SD rather than the dedicated display’s internal flash partition.
+PC Stats 0.6.3-preview.2 mirrors the [standalone PC Stats Display](https://github.com/eddwatts/PC-Stats-Display) firmware, which is the canonical display-only source. It has separate C/R touch builds (tap-to-view graphs) and an N/no-touch build. Full EmojiPad uses a board-specific C or R build and records to SD rather than the dedicated display’s internal flash partition.
 
 ### What you need
 
@@ -91,8 +91,8 @@ No separate Arduino or Pico is required; the ESP32-S3 is already on the display.
 |---|---|
 | Windows installer, tray and Studio | 0.11.11 (stats units update) |
 | Windows sensor service | 0.3.10 (shared repository; Windows service `PCStatsSensorService`) |
-| Full EmojiPad C and R firmware | 10.17.3, same version with explicit board identity |
-| PC Stats display-only firmware | 0.6.1 |
+| Full EmojiPad C and R firmware | 10.17.4, same version with explicit board identity |
+| PC Stats display-only firmware | 0.6.3-preview.2 |
 | Enclosure | Configurable flat/angled and screwed/screwless OpenSCAD design |
 
 ## Getting started
@@ -164,7 +164,7 @@ Replace COM12 with the verified target's ROM port. The standard target is `pcsta
 
 ## Full-pad PC stats history
 
-Firmware 10.17.3 retains tap-to-view graphs, optional hostname and GPU cable readings, and bounded CSV recording on the existing SD card. It adds a persistent °C/°F button and independently hides unavailable cable channels. Wire values, CSV temperatures and thermal thresholds remain Celsius. See [stats history and testing](README_STATS_HISTORY.md) for storage, export, firmware-only upgrade and service compatibility.
+Firmware 10.17.4 retains tap-to-view graphs, optional hostname and GPU cable readings, and bounded CSV recording on the existing SD card. It retains the persistent °C/°F button and independently hides unavailable cable channels. Its graphs now use a thin, marker-free line and preserve temperature peaks within each display bin. Wire values, CSV temperatures and thermal thresholds remain Celsius. See [stats history and testing](README_STATS_HISTORY.md) for storage, export, firmware-only upgrade and service compatibility.
 
 ## EmojiPad Studio
 

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <fstream>
 #include <vector>
 
 struct MockFlash : pcstats::LogFlashRegion {
@@ -53,8 +54,21 @@ static void gather(PersistentLog& log, PersistentSnapshot& snap, std::vector<Log
   for(size_t i=0; snap.loading() && i<log.sectorCount()+1; ++i) snap.pump(1);
   assert(snap.ready() && !snap.failed());
 }
-int main() {
+int main(int argc, char** argv) {
   static_assert(LOG_MAX_RECORDS==48720,"960KiB should store more than 12h at 1Hz");
+  // New optional warning types must survive reboot in the unchanged 20-byte
+  // journal and remain intelligible in the original 14-column CSV.
+  MockFlash warningsRegion(2);
+  PersistentLog warningLog;assert(warningLog.begin(warningsRegion));
+  assert(warningLog.event(LOG_CABLE_FAULT,5000,1));
+  assert(warningLog.event(LOG_CABLE_GAP,16000,200));
+  PersistentLog warningRecovered;assert(warningRecovered.begin(warningsRegion));
+  std::vector<LogRecord> warningRows(2*LOG_RECORDS_PER_SECTOR);
+  PersistentSnapshot warningCsv;gather(warningRecovered,warningCsv,warningRows);
+  assert(warningCsv.rowCount()==2);
+  uint32_t warningBoot=0;
+  assert(format(warningCsv,1,warningBoot).find("cable_fault")!=std::string::npos);
+  assert(format(warningCsv,2,warningBoot).find("cable_gap_warning")!=std::string::npos);
   MockFlash region(4);
   PersistentLog first;
   assert(first.begin(region));
@@ -89,12 +103,16 @@ int main() {
   // A torn record must NOT be overwritten in place on next boot.
   region.partialNextWrite=8;
   assert(!reboot.sample(sample(640),100));
+  // The running device can now recover by rotating after a failed write.
+  assert(reboot.recover());
+  assert(reboot.recover()); // no second flash sector erased once healthy
+  assert(reboot.sample(sample(650),120));
   PersistentLog afterTorn;
   assert(afterTorn.begin(region));
   assert(afterTorn.boot(40,7));
   assert(afterTorn.sample(sample(710),110));
   gather(afterTorn,csv,copy);
-  assert(csv.rowCount()==9); // 7 valid + new boot + new reading.
+  assert(csv.rowCount()==10); // 7 valid + recovered reading + new boot + new reading.
   bootNo=0;
   for(size_t i=0;i<csv.rowCount();++i) format(csv,i+1,bootNo);
   assert(bootNo==3);
@@ -164,13 +182,29 @@ int main() {
   extra.values[6]=375;extra.values[7]=412;
   assert(extended.sample(extra,1000));
   assert(extended.sampleCables(extra,1000));
+  // Include the new status events in the real firmware-generated fixture
+  // used by the Windows CSV exporter tests.
+  assert(extended.event(LOG_CABLE_FAULT,2000,1));
+  assert(extended.event(LOG_CABLE_GAP,12000,200));
   PersistentSnapshot extendedCsv;
   std::vector<LogRecord> extendedCopy(4*LOG_RECORDS_PER_SECTOR);
   gather(extended,extendedCsv,extendedCopy);
   uint32_t extendedBoot=0;
   format(extendedCsv,0,extendedBoot);
-  assert(extendedCsv.rowCount()==4);
+  format(extendedCsv,1,extendedBoot); // Advance boot number before testing subsequent rows.
+  assert(extendedCsv.rowCount()==6);
   assert(format(extendedCsv,3,extendedBoot).find(",37.5,41.2,1760000000623\r\n")!=std::string::npos);
   assert(format(extendedCsv,4,extendedBoot).find(",37.5,41.2,1760000000623\r\n")!=std::string::npos);
+  assert(format(extendedCsv,5,extendedBoot)=="1,1,cable_fault,2000,,,,,,,,,,1760000001623\r\n");
+  assert(format(extendedCsv,6,extendedBoot)=="1,1,cable_gap_warning,12000,,,,,,,,,,1760000011623\r\n");
+  if(argc==3 && std::string(argv[1])=="--fixture") {
+    std::ofstream out(argv[2],std::ios::binary);
+    assert(out.good());
+    uint32_t csvBoot=0;
+    for(size_t i=0;i<extendedCsv.lineCount();++i)
+      out<<format(extendedCsv,i,csvBoot);
+    out.close();
+    assert(out.good());
+  }
   puts("Flash journal CRC, power-cut recovery, UTC anchors, optional GPU cable records and CSV passed");
 }

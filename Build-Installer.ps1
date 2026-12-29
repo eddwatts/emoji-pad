@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch]$RefreshLocks,
     [switch]$ReusePayload,
@@ -40,11 +40,11 @@ if (-not $InnoCompiler -or -not (Test-Path -LiteralPath $InnoCompiler -PathType 
     throw 'Install Inno Setup 6.3+ or 7 from https://jrsoftware.org/isinfo.php or pass -InnoCompiler with the full ISCC.exe path.'
 }
 if ($ReusePayload -and ($RefreshLocks -or $PawnIOInstaller -or $PlatformIO -or $FactoryImages -or $ReleaseRepo -or $SensorServiceRoot)) {
-    throw '-ReusePayload repackages the existing validated 0.11.11 payload. Do not combine it with build or replacement inputs.'
+    throw '-ReusePayload repackages the existing validated 0.11.12 payload. Do not combine it with build or replacement inputs.'
 }
 Write-Host "Using Inno compiler: $InnoCompiler"
 # Remove only this generated release filename so a failed rebuild cannot look successful.
-$out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.11-win-x64.exe'
+$out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.12-win-x64.exe'
 if(Test-Path -LiteralPath $out -PathType Leaf){Move-Item -LiteralPath $out -Destination "$out.previous" -Force}
 $stage=Join-Path $root 'installer\payload'
 $versionFile=Join-Path $root 'sensor-service.version'
@@ -102,13 +102,13 @@ if (-not $ReusePayload) {
     }
     $serviceBuild | ConvertTo-Json -Compress | Set-Content -LiteralPath $serviceStamp -Encoding ASCII
     # Mark this generation only after all inputs have been copied.
-    Set-Content -LiteralPath (Join-Path $stage 'stats-units-v01111.txt') -Value '0.11.11' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $stage 'stats-history-v01112.txt') -Value '0.11.12' -Encoding ASCII
 } else {
-    $stamp=Join-Path $stage 'stats-units-v01111.txt'
-    if(-not (Test-Path -LiteralPath $stamp -PathType Leaf) -or (Get-Content -LiteralPath $stamp -Raw).Trim() -ne '0.11.11'){
-        throw 'Reuse requires a previously built 0.11.11 payload. Run full Build-Installer.ps1 once.'
+    $stamp=Join-Path $stage 'stats-history-v01112.txt'
+    if(-not (Test-Path -LiteralPath $stamp -PathType Leaf) -or (Get-Content -LiteralPath $stamp -Raw).Trim() -ne '0.11.12'){
+        throw 'Reuse requires a previously built 0.11.12 payload. Run full Build-Installer.ps1 once.'
     }
-    Write-Host 'Reusing existing installer payload; no Rust, firmware or updater rebuild. Only use the trusted 0.11.11 payload.'
+    Write-Host 'Reusing existing installer payload; no Rust, firmware or updater rebuild. Only use the trusted 0.11.12 payload.'
 }
 # Validate the same fixed inputs for both full builds and installer-only builds.
 $required = @(
@@ -151,7 +151,7 @@ foreach ($name in @('EmojiPad-JC4827W543C.epfactory','EmojiPad-JC4827W543R.epfac
 }
 & $InnoCompiler "/DSharedSensorVersion=$serviceVersion" "/DSharedSensorHash=$sharedHash" "/DSharedManagerHash=$managerHash" (Join-Path $root 'installer\EmojiPadRust.iss')
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)." }
-$out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.11-win-x64.exe'
+$out=Join-Path $root 'installer\output\EmojiPad-Rust-Setup-0.11.12-win-x64.exe'
 if (-not (Test-Path -LiteralPath $out -PathType Leaf)) { throw 'Installer output missing.' }
 Get-Item -LiteralPath $out | Select-Object FullName,Length
 Get-FileHash -LiteralPath $out -Algorithm SHA256

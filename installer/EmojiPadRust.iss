@@ -1,4 +1,4 @@
-#define AppVersion "0.11.11"
+﻿#define AppVersion "0.11.12"
 #ifndef SharedSensorVersion
   #error "Use Build-Installer.ps1 to set shared service metadata"
 #endif

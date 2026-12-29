@@ -6,6 +6,7 @@ type H=*mut c_void;
 extern "system"{fn FindWindowW(class:*const u16,title:*const u16)->H;fn GetWindowThreadProcessId(h:H,pid:*mut u32)->u32;}
 #[derive(Default)]
 pub struct Snapshot{
+    pub history_days:Vec<u32>,pub history_retention:u32,pub history_notice:String,pub history_busy:bool,
     pub audio_page:u8,pub audio_bytes:usize,pub audio_limit:usize,pub audio_cached:usize,pub audio_total:usize,pub audio_warm:bool,
     pub maintenance:String,pub update_id:u64,pub update_state:String,pub update_step:u8,pub update_percent:Option<u8>,pub storage:String,pub pid:u32,pub process_started:u64,pub epoch:u64,pub display:String,pub obs:String,pub obs_current:String,pub obs_scenes:Vec<String>,pub obs_inputs:Vec<String>,pub deck_sync:String,pub state:String,pub serial:String,pub firmware:String,pub board:String,pub build:String,pub boot_count:String,pub uptime_ms:String,
     pub actions:String,pub action_completed:String,pub action_failed:String,pub action_dropped:String,pub action_last:String,
@@ -55,6 +56,10 @@ fn parse(text:&str,pid:u32)->io::Result<Snapshot>{
             "update_state"=>s.update_state=value,
             "update_step"=>s.update_step=value.parse().unwrap_or(0),
             "update_percent"=>s.update_percent=value.parse::<u8>().ok().filter(|&n|n<=100),
+            "stats_history_day"=>{if let Ok(day)=value.parse::<u32>(){if crate::stats_history::valid_day(day)&&s.history_days.len()<64&&!s.history_days.contains(&day){s.history_days.push(day);}}},
+            "stats_history_retention"=>s.history_retention=value.parse::<u32>().ok().filter(|&n|crate::stats_history::valid_retention(n)).unwrap_or(0),
+            "stats_history_busy"=>s.history_busy=value=="1",
+            "stats_history_notice"=>s.history_notice=value,
             "sd_storage"=>s.storage=value,
             "audio_page"=>s.audio_page=value.parse().unwrap_or(0),
             "audio_bytes"=>s.audio_bytes=value.parse().unwrap_or(0),
@@ -79,7 +84,7 @@ fn parse(text:&str,pid:u32)->io::Result<Snapshot>{
     if s.state!="Connected — verified heartbeat active"||!s.obs.starts_with("Connected"){
         s.obs_current.clear();s.obs_scenes.clear();s.obs_inputs.clear();
     }
-    if s.state!="Connected — verified heartbeat active"{s.storage.clear();}
+    if s.state!="Connected — verified heartbeat active"{s.storage.clear();s.history_days.clear();s.history_retention=0;s.history_notice.clear();s.history_busy=false;}
     // Maintenance survives the normal HID disappearing into ROM and reconnecting.
     if s.update_id==0||!matches!(s.update_state.as_str(),"active"|"success"|"failed"|"cancelled")||!(1..=5).contains(&s.update_step){
         s.update_id=0;s.update_state.clear();s.update_step=0;
@@ -169,4 +174,12 @@ pub fn read()->io::Result<Snapshot>{
     let text="EP_DEVICE_STATUS_V4\npid=42\nepoch=9\nstate=Connected — verified heartbeat active\nserial=02A1B2C3D4E5\nsd_storage=Mounted · 7000 MiB free / 7500 MiB total · 500 MiB used\n";
     assert!(parse(text,42).unwrap().storage.contains("7000 MiB"));
     assert!(parse(&text.replace("Connected — verified heartbeat active","Disconnected"),42).unwrap().storage.is_empty());
+}
+
+#[test]fn history_snapshot_bounds_and_disconnect(){
+    let text="EP_DEVICE_STATUS_V4\npid=42\nepoch=9\nstate=Connected — verified heartbeat active\nserial=02A1B2C3D4E5\nstats_history_retention=7\nstats_history_day=19675\nstats_history_day=19675\nstats_history_day=1\nstats_history_day=0\nstats_history_busy=1\nstats_history_notice=Reading\n";
+    let s=parse(text,42).unwrap();
+    assert_eq!(s.history_days,vec![19675,0]);assert_eq!(s.history_retention,7);assert!(s.history_busy);
+    let s=parse(&text.replace("Connected — verified heartbeat active","Disconnected"),42).unwrap();
+    assert!(s.history_days.is_empty()&&s.history_retention==0&&!s.history_busy&&s.history_notice.is_empty());
 }

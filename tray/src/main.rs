@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows,not(test)), windows_subsystem = "windows")]
+#[path="../../shared/stats_history.rs"] mod stats_history;
 #[cfg(not(windows))]
 fn main() { eprintln!("EmojiPad Tray targets Windows."); }
 
@@ -518,6 +519,7 @@ mod windows {
             crate::updater::RECOVERY=>{if !updating()&&!crate::dialog::busy(){firmware_recover(hwnd);}0}
             crate::updater::PROVISION=>{if !updating()&&!crate::dialog::busy(){provision_device(hwnd);}0}
             crate::updater::CHANGED=>{refresh_icon(hwnd);maintenance_notice(hwnd,w);0}
+            crate::stats_history::MESSAGE=>{STATE.with(|s|if let Some(v)=s.borrow().as_ref(){if current_ticket(v).is_some_and(|t|t.epoch==w as u64)&&l>=0&&l<=u32::MAX as isize{v.device.request_history(w as u64,l as u32);}});0}
             crate::device::REFRESH_SD=>{STATE.with(|s|if let Some(v)=s.borrow().as_ref(){if current_ticket(v).is_some(){v.device.refresh_sd();}});0}
             crate::onboarding::VERIFIED=>{offer_onboarding(hwnd);0}
             crate::onboarding::CLAIM=>claim_onboarding(w as u64,l as u32),

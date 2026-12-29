@@ -16,7 +16,8 @@ constexpr uint32_t LOG_VERSION = 1;
 
 enum LogKind : uint8_t { LOG_SAMPLE = 0, LOG_BOOT = 1, LOG_NEW_RUN = 2,
                           LOG_TELEMETRY_LOST = 3, LOG_TELEMETRY_RESUMED = 4,
-                          LOG_CABLE_SAMPLE = 5, LOG_TIME_SYNC = 6 };
+                          LOG_CABLE_SAMPLE = 5, LOG_TIME_SYNC = 6,
+                          LOG_CABLE_FAULT = 7, LOG_CABLE_GAP = 8 };
 
 struct LogRecord {
   uint32_t uptimeMs;
@@ -66,7 +67,7 @@ inline void logSeal(LogRecord& row) {
   row.crc = logCrc16(reinterpret_cast<const uint8_t*>(&row),offsetof(LogRecord,crc));
 }
 inline bool logValid(const LogRecord& row) {
-  return row.kind <= LOG_TIME_SYNC &&
+  return row.kind <= LOG_CABLE_GAP &&
          row.crc == logCrc16(reinterpret_cast<const uint8_t*>(&row),offsetof(LogRecord,crc));
 }
 inline void logSeal(LogSectorHeader& header) {
@@ -159,6 +160,12 @@ class PersistentLog {
     return true;
   }
   bool ready() const { return ready_; }
+  // Recover after a torn/failed record by rotating into another sector; never
+  // program a partially written slot again. Caller rate-limits failed retries.
+  bool recover() {
+    if(!ready_ || !region_) return false;
+    return writeable_ ? true : rotate(generation_);
+  }
   uint32_t generation() const { return generation_; }
   size_t sectorCount() const { return sectorCount_; }
   size_t maximumRecords() const { return sectorCount_*LOG_RECORDS_PER_SECTOR; }
@@ -177,7 +184,7 @@ class PersistentLog {
   bool append(const LogRecord& unsealed) {
     if(!ready_) return false;
     if(!writeable_ || activeRows_>=LOG_RECORDS_PER_SECTOR) {
-      if(!rotate(generation_)) return false;
+      if(!rotate(generation_)) { writeable_=false; return false; }
     }
     LogRecord row=unsealed;
     logSeal(row);
@@ -319,7 +326,9 @@ class PersistentSnapshot {
        r.kind==LOG_BOOT?"boot":r.kind==LOG_NEW_RUN?"new_run":
        r.kind==LOG_TELEMETRY_LOST?"telemetry_lost":
        r.kind==LOG_TELEMETRY_RESUMED?"telemetry_resumed":
-       r.kind==LOG_CABLE_SAMPLE?"cable_sample":"time_sync";
+       r.kind==LOG_CABLE_SAMPLE?"cable_sample":
+       r.kind==LOG_TIME_SYNC?"time_sync":
+       r.kind==LOG_CABLE_FAULT?"cable_fault":"cable_gap_warning";
     const int wrote=snprintf(dest,length,"%lu,%lu,%s,%lu,",
         (unsigned long)generation_,(unsigned long)bootNumber,type,(unsigned long)r.uptimeMs);
     if(wrote<=0 || size_t(wrote)>=length) return 0;

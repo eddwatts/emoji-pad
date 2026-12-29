@@ -1,6 +1,7 @@
 #include "cdc_assets.h"
 #include "streamdeck.h"
 #include "sd_asset_cache.h"
+#include "stats_history_api.h"
 #include <esp_heap_caps.h>
 #include <string.h>
 
@@ -98,6 +99,13 @@ static void reply(uint8_t opcode, uint32_t seq, Status status, uint32_t value = 
   put32(frame + 20, value);
   put32(frame + 24, extra);
   Serial.write(frame, sizeof(frame));
+}
+static void replyData(uint8_t op,uint32_t seq,const uint8_t* data,uint32_t bytes){
+  uint8_t frame[HEADER_BYTES+12];
+  put32(frame,MAGIC);frame[4]=op|0x80;frame[5]=VERSION;frame[6]=frame[7]=0;
+  put32(frame+8,seq);put32(frame+12,12+bytes);put32(frame+16,OK);
+  put32(frame+20,bytes);put32(frame+24,crc32(data,bytes));
+  if(Serial.write(frame,sizeof(frame))==sizeof(frame)&&bytes)Serial.write(data,bytes);
 }
 static void cancelPending() {
   if (pending) heap_caps_free(pending);
@@ -213,9 +221,9 @@ static void handle(uint8_t op, uint32_t seq, const uint8_t *p, uint32_t n) {
     // A user-requested clear must not be undone by automatic retries.
     for (auto &slot : slots) { slot.persistPending = false; slot.persistInFlight = false; }
     reply(op, seq, OK);
-  } else if (op == 0x18) { // CAPABILITIES, bit 0 = overlays, bit 1 = SDP4 local macros, bit 2 = EMAC v2, bit 3 = EMAC v3, bit 4 = EMAC v4
+  } else if (op == 0x18) { // CAPABILITIES, bit 0 = overlays, bit 1 = SDP4 local macros, bit 2 = EMAC v2, bit 3 = EMAC v3, bit 4 = EMAC v4, bit 5 = daily history, bit 6 = explicit history flush
     if (n) { reply(op, seq, BAD_ARGUMENT); return; }
-    reply(op, seq, OK, 31, 256 * 1024);
+    reply(op, seq, OK, 127, 256 * 1024);
   } else if (op == 0x16) { // APPLY_PATCH: u32 asset, u8 page, u16 button,x,y,w,h
     if (n != 15) { reply(op, seq, BAD_ARGUMENT); return; }
     const uint32_t asset = u32(p);
@@ -235,6 +243,39 @@ static void handle(uint8_t op, uint32_t seq, const uint8_t *p, uint32_t n) {
     uint16_t button=uint16_t(p[1]) | (uint16_t(p[2])<<8);
     auto result=streamdeck::clearImagePatch(p[0],button);
     reply(op,seq,result == streamdeck::PatchResult::Ok ? OK : BAD_ARGUMENT);
+  } else if(op==0x25){
+    if(pending||n!=4||u32(p)>1){reply(op,seq,BAD_ARGUMENT);return;}
+    reply(op,seq,statsBaseline(u32(p)!=0)?OK:BAD_STATE);
+  } else if((op>=0x20&&op<=0x24)||op==0x26){
+    if(pending||!sd_asset_cache::idleForStats()||!statsHistory().canBrowse()){
+      reply(op,seq,BAD_STATE);return;
+    }
+    auto& log=statsHistory();
+    if(op==0x26&&n==0){
+      // Bound each command to one append; the tray repeats until the
+      // buffer is empty. No retention deletion during a recording read.
+      const bool hadRows=log.pending()!=0;
+      log.pump(millis(),true,false);
+      if(hadRows&&!log.canRecord()){reply(op,seq,BAD_STATE);return;}
+      reply(op,seq,OK,log.pending());return;
+    }
+    if(op==0x20&&n==0){reply(op,seq,OK,log.days());return;}
+    if(op==0x21&&n==0){
+      uint32_t days[64];size_t count=0;
+      if(!log.list(days,64,count)){reply(op,seq,BAD_STATE);return;}
+      uint8_t data[sizeof(days)];for(size_t i=0;i<count;++i)put32(data+4*i,days[i]);
+      replyData(op,seq,data,count*4);return;
+    }
+    if(op==0x22&&n==4){
+      uint32_t bytes;if(log.size(u32(p),bytes))reply(op,seq,OK,bytes);else reply(op,seq,BAD_STATE);return;
+    }
+    if(op==0x23&&n==12){
+      uint32_t len=u32(p+8);static uint8_t data[4096];
+      if(!len||len>sizeof(data)){reply(op,seq,BAD_ARGUMENT);return;}
+      if(log.read(u32(p),u32(p+4),data,len))replyData(op,seq,data,len);else reply(op,seq,BAD_STATE);return;
+    }
+    if(op==0x24&&n==4){reply(op,seq,statsRetention(u32(p))?OK:BAD_ARGUMENT);return;}
+    reply(op,seq,BAD_ARGUMENT);
   } else {
     reply(op, seq, UNKNOWN_COMMAND);
   }

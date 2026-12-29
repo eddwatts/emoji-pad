@@ -74,7 +74,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--pio')
-    p.add_argument('--existing',type=Path,help='Use previously built, validated factory images instead of compiling')
+    inputs=p.add_mutually_exclusive_group()
+    inputs.add_argument('--existing',type=Path,help='Use previously built, validated factory images instead of compiling')
+    inputs.add_argument('--captured',action='store_true',help='Package already captured factory_inputs; canonical Web Flash builder uses this after a fresh successful compile')
     a=p.parse_args()
     a.output.mkdir(parents=True,exist_ok=True)
     # Validate both in a fresh staging folder before copying either into output.
@@ -88,7 +90,8 @@ def main():
             if a.existing:
                 shutil.copyfile(a.existing/name,path)
             else:
-                subprocess.run(app_build.platformio_command(a.pio)+['run','-d',str(app_build.PROJECT),'-e',env,'-t','factory_inputs'], check=True)
+                if not a.captured:
+                    subprocess.run(app_build.platformio_command(a.pio)+['run','-d',str(app_build.PROJECT),'-e',env,'-t','factory_inputs'], check=True)
                 make_factory(app_build.PROJECT/'.pio'/'build'/env/'factory-inputs',path,board,ver)
             expected[name]=(board,ver)
             m,segments=load_factory(path)

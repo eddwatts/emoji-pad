@@ -39,10 +39,11 @@ inline bool readClock(const uint8_t* p,size_t len,ClockSample& out) {
   if(ms<1577836800000ULL||ms>4102444800000ULL)return false; // 2020..2100 UTC
   out.epochMs=ms;return true;
 }
-struct CableSample { uint8_t valid=0; uint8_t sequence=0; uint16_t values[2]{}; uint32_t received=0; };
+struct CableSample { uint8_t valid=0; uint8_t sequence=0; uint16_t values[2]{}; uint32_t received=0; uint8_t faults=0; };
 inline bool readCables(const uint8_t* p,size_t len,CableSample& out){
   if(!p||len!=PACKET||p[0]!=CABLES||p[1]!=VERSION||(p[2]&~3u))return false;
-  CableSample next{};next.valid=p[2];next.sequence=p[3];
+  CableSample next{};next.valid=p[2];next.sequence=p[3];next.faults=p[8];
+  if((next.faults&~3u)||(next.valid&next.faults))return false;
   for(unsigned i=0;i<2;++i){
     const uint16_t x=uint16_t(p[4+2*i])|(uint16_t(p[5+2*i])<<8);
     if((next.valid&(1u<<i))&&x>1500)return false;

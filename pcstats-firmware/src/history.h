@@ -5,8 +5,9 @@
 
 namespace pcstats {
 constexpr uint32_t HISTORY_WINDOW_MS = 12u * 60u * 60u * 1000u;
-constexpr uint32_t HISTORY_MIN_INTERVAL_MS = 1000u;
-constexpr size_t HISTORY_CAPACITY = HISTORY_WINDOW_MS / HISTORY_MIN_INTERVAL_MS + 1u;
+constexpr uint32_t HISTORY_MIN_INTERVAL_MS = 900u; // 1 Hz with host scheduling jitter
+// Allocate for nominal 1 Hz telemetry; the lower acceptance threshold only tolerates jitter.
+constexpr size_t HISTORY_CAPACITY = HISTORY_WINDOW_MS / 1000u + 1u;
 
 // One timestamp shared by six core and two optional cable readings. Allocation is supplied by
 // the firmware so the 844 KiB ring can live in PSRAM, not internal DMA memory.
@@ -44,7 +45,7 @@ class History {
       --count_;
     }
   }
-  // True if a new 1-second sampling slot was appended. Flash logs only these slots.
+  // True if a new history sample was appended; 900 ms tolerance avoids dropping 1 Hz jitter.
   bool record(const pad_telemetry::Sample& sample, uint32_t ms) {
     if(!ready()) return false;
     expire(ms);

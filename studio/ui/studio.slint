@@ -147,6 +147,19 @@ export component Studio inherits Window {
     in property <string> sd-storage: "Not connected";
     in property <bool> sd-ready;
     callback refresh-sd();
+    in property <[string]> history-dates;
+    in property <string> history-session: "";
+    in property <string> history-notice: "Connect an EmojiPad and refresh recordings.";
+    in property <string> history-retention: "Unknown";
+    in property <bool> history-ready;
+    in property <bool> history-busy;
+    in-out property <int> history-index: -1;
+    in-out property <int> retention-index: 1;
+    callback history-refresh();
+    callback history-download(string);
+    callback history-apply(int);
+    callback history-baseline(bool);
+    callback history-folder();
     in property <string> device-build: "—";
     in property <string> device-boot-count: "—";
     in property <string> device-emoji: "—";
@@ -406,6 +419,7 @@ export component Studio inherits Window {
                     NavButton { title: "Deck library"; active: root.page == 0; chosen => { root.navigate(0); } }
                     NavButton { title: "Macro editor"; active: root.page == 1; chosen => { root.navigate(1); } }
                     NavButton { title: "System monitor"; active: root.page == 2; chosen => { root.navigate(2); } }
+                    NavButton { title: "Recordings"; active: root.page == 6; chosen => { root.navigate(6); } }
                     NavButton { title: "Device link"; active: root.page == 4; chosen => { root.navigate(4); } }
                     NavButton { title: "Settings"; active: root.page == 3; chosen => { root.navigate(3); } }
                     NavButton { title: "Maintenance"; active: root.page == 5; chosen => { root.navigate(5); } }
@@ -1127,6 +1141,35 @@ export component Studio inherits Window {
                         }
                     }
                     Text { text: "Read-only data from EmojiPad.Sensors.v1. Sampling runs only on this page; this is not a USB connection indicator."; color: #a6b8c6; wrap: word-wrap; font-size: 13px; }
+                    Rectangle { vertical-stretch: 1; background: transparent; }
+                }
+                if root.page == 6: VerticalLayout {
+                    padding: 22px; spacing: 14px;
+                    HorizontalLayout {
+                        Text { text: "System recordings"; color: #edf4f8; font-size: 24px; font-weight: 650; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                        Button { text: "Refresh recordings"; enabled: root.history-ready && !root.history-busy; clicked => { root.history-refresh(); } }
+                    }
+                    Text { text: "CSV files stored on the connected EmojiPad SD card, grouped by UTC date. The on-device graphs always retain up to 12 hours."; color: #a6b8c6; wrap: word-wrap; font-size: 13px; }
+                    Text { text: root.history-notice; color: #a6e5dc; font-size: 14px; wrap: word-wrap; }
+                    HorizontalLayout {
+                        ComboBox { model: root.history-dates; current-index <=> root.history-index; horizontal-stretch: 1; enabled: root.history-dates.length > 0 && !root.history-busy; }
+                        Button { text: "Download CSV"; enabled: root.history-ready && !root.history-busy && root.history-index >= 0 && root.history-index < root.history-dates.length; clicked => { root.history-download(root.history-dates[root.history-index]); } }
+                        Button { text: "Open folder"; clicked => { root.history-folder(); } }
+                    }
+                    Text { text: "SD retention — current: " + root.history-retention; color: #edf4f8; font-size: 17px; font-weight: 600; }
+                    HorizontalLayout {
+                        ComboBox { model: ["1 day", "7 days", "30 days"]; current-index <=> root.retention-index; horizontal-stretch: 1; enabled: root.history-ready && !root.history-busy; }
+                        Button { text: "Apply retention"; enabled: root.history-ready && !root.history-busy && root.history-retention != "Unknown"; clicked => { root.history-apply(root.retention-index); } }
+                    }
+                    Text { text: "Reducing retention permanently removes older daily CSV files. Download anything you want to keep first."; color: #efc381; font-size: 13px; wrap: word-wrap; }
+                    Text { text: "GPU cable comparison"; color: #edf4f8; font-size: 17px; font-weight: 600; }
+                    Text { text: "Calibrate only when both sensors have healthy, stable readings under comparable conditions. The cable warning is advisory."; color: #a6b8c6; wrap: word-wrap; font-size: 13px; }
+                    HorizontalLayout {
+                        Button { text: "Calibrate baseline"; enabled: root.history-ready && !root.history-busy; clicked => { root.history-baseline(false); } }
+                        Button { text: "Clear baseline"; enabled: root.history-ready && !root.history-busy; clicked => { root.history-baseline(true); } }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                    }
                     Rectangle { vertical-stretch: 1; background: transparent; }
                 }
                 if root.page == 4: VerticalLayout {

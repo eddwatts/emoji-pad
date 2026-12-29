@@ -1,6 +1,6 @@
 [package]
 name = "emojipad-studio"
-version = "0.11.11"
+version = "0.11.12"
 edition = "2021"
 license = "MIT"
 [[bin]]

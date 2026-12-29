@@ -20,7 +20,8 @@
 #include "pad_telemetry_hid.h"
 #include "status_dashboard.h"
 #include "history_graph.h"
-#include "stats_sd_log.h"
+#include "stats_history_api.h"
+#include "cable_gap.h"
 #include "esp32-hal-tinyusb.h" // usb_persist_restart(RESTART_BOOTLOADER) on ESP32-S3
 
 #include "board.h"
@@ -260,6 +261,23 @@ static pad_telemetry::Sample statusSample{};
 static pcstats::History statusHistory;
 static HistoryGraph statusGraph(statusHistory);
 static StatsSdLog statusLog;
+static pcstats::CableGap statusGap;
+static uint8_t statusFaults=0,lastLoggedFaults=0;
+static bool lastLoggedGap=false;
+static bool statusEverLive=false;
+StatsSdLog& statsHistory(){return statusLog;}
+bool statsRetention(uint32_t days){
+  if(!stats_daily::retention(days)||!statusLog.canRecord())return false;
+  if(statusLog.days()==days)return true;
+  if(prefs.putUChar("statsDays",uint8_t(days))!=1)return false;
+  statusLog.setDays(uint8_t(days));return true;
+}
+bool statsBaseline(bool clear){
+  if(!clear&&(!statusLive||(statusSample.valid&0xc0u)!=0xc0u||statusFaults))return false;
+  uint16_t v=clear?0xffff:statusGap.gap();
+  if(prefs.putUShort("statsGap",v)!=2)return false;
+  statusGap.baseline(v);return true;
+}
 static stats_sd::Clock statusClock;
 static pcstats_ext::CableSample statusCables{};
 static bool statusCableSeen=false, historyAllocated=false, statusLogged=false;
@@ -1659,7 +1677,7 @@ static void renderStatus() {
     lv_label_set_text(statusHostLabel,statusHostname);
   const char* label=statusLog.label();
   if(label!=shownStatsLog){shownStatsLog=label;lv_label_set_text(statusLogLabel,label);}
-  statusDashboard.render(statusSample,statusIdentities,statusLive);
+  statusDashboard.render(statusSample,statusIdentities,statusLive,statusFaults,statusGap.warning());
 }
 static void updateStatusUnit() {
   statusDashboard.setUnit(statusUnit);
@@ -1703,7 +1721,7 @@ static void askStatsReset(lv_event_t*) {
   lv_obj_set_style_text_color(message,lv_color_hex(0xFFFFFF),0);
   statsResetIncludesSd=statusLog.canReset();
   lv_label_set_text(message,statsResetIncludesSd
-      ?"Start a new recording?\nThis clears the stats CSV files and graphs.\nCopy the CSV files first if you want to keep them."
+      ?"Start a new recording?\nThis clears daily CSV files and graphs.\nCopy the CSV files first if you want to keep them."
       :"Clear the current graphs?\nSD files will not be changed.");
   lv_obj_align(message,LV_ALIGN_TOP_MID,0,45);
   for(unsigned i=0;i<2;++i){
@@ -1716,7 +1734,7 @@ static void askStatsReset(lv_event_t*) {
   lv_obj_move_foreground(statusResetDialog);
 }
 static void openStatusGraph(uint8_t sensor){
-  if(statusOpen&&statusLive&&!statusResetDialog){
+  if(statusOpen&&statusLive&&!statusResetDialog&&(sensor<6||(statusSample.valid&(1u<<sensor)))){
     statusGraph.show(sensor,statusIdentities,millis());lastGraphRefresh=millis();
   }
 }
@@ -1767,12 +1785,35 @@ static void serviceStatus() {
   statusIdentities.expire(now);
   if(uint32_t(now-hostnameReceived)>=125000u)strcpy(statusHostname,"PC STATUS");
   bool live=pad_telemetry::fresh(now,statusReceived,statusSeen);
+  const uint8_t faults=live&&statusCableSeen?statusCables.faults:0;
+  statusGap.update(statusSample,live,now);
+  const auto event=[&](stats_daily::Event kind,uint16_t detail){
+    pad_telemetry::Sample blank{};
+    statusLog.record({{now,statusClock.at(now),live?statusSample:blank},kind,detail});
+  };
+  if(live&&statusCableSeen&&faults!=lastLoggedFaults){
+    if(faults&~lastLoggedFaults)event(stats_daily::CableFault,faults);
+    if(lastLoggedFaults&~faults)event(stats_daily::CableClear,faults);
+    lastLoggedFaults=faults;
+  }
+  statusFaults=faults;
+  if(live&&(statusSample.valid&0xc0u)==0xc0u&&lastLoggedGap!=statusGap.warning()){
+    // Missing sensors are not a positive indication that an imbalance cleared.
+    if(statusGap.warning()||statusGap.gap()+30u<statusGap.threshold()){
+      event(statusGap.warning()?stats_daily::GapWarning:stats_daily::GapClear,statusGap.gap());
+      lastLoggedGap=statusGap.warning();
+    }
+  }
+  if(live!=statusLive){
+    if(statusEverLive)event(live?stats_daily::Resumed:stats_daily::Lost,0);
+    if(live)statusEverLive=true;
+  }
   statusHistory.expire(now);
   if(live&&frame){
     ensureStatusHistory();
     statusHistory.record(statusSample,now);
     if(statusLog.canRecord()&&(!statusLogged||uint32_t(now-lastStatusLog)>=pcstats::HISTORY_MIN_INTERVAL_MS)){
-      statusLog.record({now,statusClock.at(now),statusSample});
+      statusLog.record({{now,statusClock.at(now),statusSample},stats_daily::Sample,0});
       statusLogged=true;lastStatusLog=now;
     }
   }
@@ -1785,7 +1826,7 @@ static void serviceStatus() {
       lv_obj_set_x(tabs,left);lv_obj_set_width(tabs,LCD_W-left);
     }
     if (!live){
-      closeStatus();statusCableSeen=false;statusClock.clear();
+      closeStatus();statusCableSeen=false;
       strcpy(statusHostname,"PC STATUS");statusIdentities=pad_telemetry::Identities{};
     }
     updateBar();
@@ -1799,9 +1840,21 @@ static void serviceStatus() {
 }
 static void serviceStatsStorage(){
 #if !defined(EMOJIPAD_SD_CACHE_ENABLE) || EMOJIPAD_SD_CACHE_ENABLE
-  if(cdc_assets::claimed()||!sd_asset_cache::idleForStats()||bootloaderRequestedMs)return;
-  if(statusLive)statusLog.begin();
-  statusLog.pump(millis(),!statusLive); // finish a partial batch on host sleep/loss
+  const bool claimed=cdc_assets::claimed();
+  const bool updating=bootloaderRequestedMs!=0;
+  const uint32_t now=millis();
+  // Urgent loss/fault writes can run between CDC commands, with no other
+  // SD file open. No pruning/reset while a binary export is in progress.
+  if(claimed||updating){
+    if((updating||statusLog.emergencyPending())&&sd_asset_cache::idleForEmergencyStats())
+      statusLog.pump(now,updating,false);
+    return;
+  }
+  if(!sd_asset_cache::idleForStats()&&
+     !(statusLog.emergencyPending()&&sd_asset_cache::idleForEmergencyStats()))return;
+  statusLog.begin();
+  statusLog.setToday(stats_daily::dayOf(statusClock.at(now)));
+  statusLog.pump(now,!statusLive); // loss transition has already queued its event
 #endif
 }
 static void buildStatus(lv_obj_t *scr,lv_obj_t *bar) {
@@ -2021,6 +2074,8 @@ void setup() {
 
   setCrashStage(16);
   prefs.begin("emojipad", false);
+  statusLog.setDays(prefs.getUChar("statsDays",7));
+  { const uint16_t baseline=prefs.getUShort("statsGap",0xffff);statusGap.baseline(baseline<=1500?baseline:0xffff); }
   flipped = prefs.getBool("flip", false);
   if (flipped) gfx->setRotation(2);  // before LVGL's first frame, so it never draws the wrong way up
 
@@ -2107,7 +2162,8 @@ void loop() {
   // A bootloader entry is explicitly requested from the tray maintenance menu.
   // Unlike ESP.restart(), this switches to the S3 ROM's programming port.
   // Run on the Arduino task, not inside a TinyUSB/HID callback.
-  if (bootloaderRequestedMs && millis() - bootloaderRequestedMs >= 250) {
+  if (bootloaderRequestedMs && uint32_t(millis()-bootloaderRequestedMs)>=250 &&
+      (!statusLog.pending()||uint32_t(millis()-bootloaderRequestedMs)>=5000)) {
     stopMacro();
     if (clickerBusy()) stopClicker("Firmware update");
     showBootloaderScreen(); // leave the last LCD frame as a visible update message

@@ -1,18 +1,32 @@
-# EmojiPad PC Stats v0.6.1 — 10-minute graphs, touch calibration and persistent flight recorder
+# PC Stats Display v0.6.3-preview.2 — graphs, touch calibration and persistent flight recorder
 
 **Source update** based on the v0.5.1 build-fix package. The original six-reading HID packet remains unchanged. Three optional metadata messages (hostname, UTC, cable temperatures) require the updated Rust service. The existing USB HID + CDC composite device and all six gauges remain.
 
-## Changes in v0.6.1
+## Changes in v0.6.3-preview.2
 
-- Select and persist display units using the run-mode USB CDC commands `fahrenheit`, `celsius` and `units`. Temperature graphs and live values follow the selection; raw data and CSVs remain Celsius.
-- Included EmojiPad integration correction: apply valid bits every display loop, including E7-only updates, and before recording; stale cable data does not remain on-screen until the next E3.
+- Correct LVGL 9.6 chart styling: hide all individual sample circles using
+  LV_PART_INDICATOR, and retain a 2-pixel LV_PART_ITEMS series line.
+  Tap-to-inspect retains the selected raw reading and vertical cursor.
+- Includes the v0.6.3 cable-fault indication, advisory cable-imbalance warning,
+  calibration, peak-preserving temperature bins, nominal 1 Hz jitter tolerance,
+  and flash-journal recovery/CSV export improvements. Use PCStatsSensorService
+  0.3.10 for current optional metadata.
+- Partition layout and existing log record size are unchanged. Export existing
+  CSV history before updating; older firmware does not recognise the new cable
+  fault/gap event kinds. Physical graph rendering still needs testing.
+
+The standalone firmware repository is the canonical source:
+[PC Stats Display](https://github.com/eddwatts/PC-Stats-Display).
+See its [current optional telemetry protocol](https://github.com/eddwatts/PC-Stats-Display/blob/main/docs/OPTIONAL_TELEMETRY_PROTOCOL.md).
+
+## Changes in v0.6.2
 
 - Replace the top-left PC STATUS heading with the Windows hostname when available. Status and NEW RUN/CAL controls now share the top-right header.
 - Show optional Mini IPMI GPU cable A/B temperatures in two small GPU-row buttons; tap either to open its 10-minute to 12-hour history graph. The buttons are hidden individually until a valid reading is received, and vanish when telemetry is stale (5 seconds).
 - Host sends optional E5 hostname, E6 UTC milliseconds and E7 two-channel cable data over the existing HID feature report ID. The six standard E3 readings are unchanged.
 - The dedicated flash journal retains version-one 20-byte records. Cable readings are recorded as separate 20-byte records at approximately 15-second intervals (rather than doubling every 1-second write). UTC is written as a time-anchor record approximately every 60 seconds.
 - `getcsv` appends `gpu_cable_a_c`, `gpu_cable_b_c`, and `utc_epoch_ms` columns. The UTC field is empty until the service supplies a valid clock. Older flash records remain readable.
-- A missing Mini IPMI or disabled/failed/stale temperature sensor hides its cable button and produces blank cable CSV fields, not zero temperatures. Mini IPMI protection remains independent.
+- A missing Mini IPMI or disabled/stale temperature sensor hides its cable button and produces blank cable CSV fields, not zero temperatures. Since v0.6.3, configured faulty sensors instead show a FAULT indicator. Mini IPMI protection remains independent.
 
 
 - **Fix wrongly selected gauge on JC4827W543R:** the original six gauge
@@ -67,7 +81,7 @@ been verified on physical hardware.**
 
 ## What is new
 
-- **12 hours in PSRAM** at up to 1 sample/second: 43,201 timestamped samples x 20 bytes = **864,020 bytes**. Sensors keep recording while the graph is open. Faster-than-1-second reports are coalesced. No PC-side changes.
+- **12 hours in PSRAM** at up to 1 sample/second: 43,201 timestamped samples x 24 bytes = **1,036,824 bytes**. Sensors keep recording while the graph is open. Reports spaced less than 900 ms apart are coalesced to tolerate nominal 1 Hz scheduling jitter. No PC-side changes.
 - **Touch graphs** on R (XPT2046 resistive) and C (GT911 capacitive): tap a gauge, choose **10m, 30m, 1h, 3h, 6h, 12h**, tap the chart to inspect a real reading, tap the upper-right **X** to return. The 12-hour graph uses 241 display points (3 minutes per bin), but point inspection searches the original 1-second samples. Full graph refresh is limited to once every five seconds to preserve responsiveness.
 - **Power-loss-tolerant circular log** in a dedicated **960 KiB flash partition**. Each sensor snapshot is recorded in a compact 20-byte entry with a CRC16 checksum, and each 4 KiB sector has a sequence-numbered CRC32 header. The partition holds up to **48,720** records, equivalent to approximately **13.5 hours at 1 Hz** for base readings alone; the optional cable and UTC records use some additional space, with cable writes rate-limited to ~15 seconds. Older sectors are erased and reused automatically; no bulk erases during ordinary operation.
 - A **telemetry_lost** marker is recorded when incoming reports time out and a **telemetry_resumed** marker appears when they return. This is useful for distinguishing a PC-service hang/restart from an ESP32 reboot. A **BOOT event** is written on ESP32 startup, including the ESP32's numeric reset reason (`esp_reset_reason()`). Data from before an ESP32 reboot/power cut is retained in flash. Corrupted or partially written records are rejected at recovery, which skips a torn tail rather than rewriting it.
@@ -88,23 +102,21 @@ Logging 1 sample/second would be expensive for NVS or repeated file rewrites. Th
 
 If power fails *during* a 20-byte write, only that incomplete entry is at risk; already committed records remain readable. An ESP32 reset reason can help distinguish watchdog, brownout or software resets. **A crash may not leave a final crash marker**, because the processor can stop before another write; look at the last sample followed by the next boot event.
 
-## Critical limitation: timestamps after a reboot
+## Timestamp limitations after a reboot
 
-The ESP32 records `millis()` uptime in each sample and a `boot` marker at each restart. This identifies ordering and timings **within each boot**, even if the PC service died before the display did. **It cannot know how long the power was off, or give actual UK/local clock timestamps** without a time source. The CSV includes a separate `boot` sequence number. If you later supply PC-side source, an occasional clock-sync message could add actual wall-clock timestamps without changing the sensor sampling rate.
-
-**The on-screen 12-hour graph is for the current boot only.** Historical readings from before a reset remain in flash and are accessible by `getcsv`; the firmware does *not* stitch separate boot timelines into a misleading continuous time graph. A New Run clears the RAM graph as well as logically starting fresh flash history.
+The logger records ESP32 uptime and boot markers. When the service sends UTC anchors, `getcsv` reconstructs `utc_epoch_ms` for readings on the **same boot**. Unsynchronised readings have blank UTC cells. It cannot measure how long power was absent between boots, nor infer missing samples during an outage. See `docs/OPTIONAL_TELEMETRY_PROTOCOL.md`.
 
 ## CSV export
 
 The composite USB device still exposes HID telemetry and a separate CDC serial COM port. Open the **run-mode** COM port at nominal 115200 baud, DTR enabled, send `getcsv` followed by CR or LF. It sends only a CSV header, record rows and a final `export_end` row. Example:
 
 ```csv
-run,boot,event,uptime_ms,reset_reason,cpu_temp_c,cpu_load_pct,gpu_temp_c,gpu_load_pct,ram_pct,vram_pct
-1,1,boot,120,1,,,,,,
-1,1,sample,1000,,53.4,18.0,42.1,6.3,37.2,20.1
-1,2,boot,60,9,,,,,,
-1,2,sample,900,,48.0,3.0,39.5,1.0,36.0,19.5
-1,2,export_end,,,,,,,,
+run,boot,event,uptime_ms,reset_reason,cpu_temp_c,cpu_load_pct,gpu_temp_c,gpu_load_pct,ram_pct,vram_pct,gpu_cable_a_c,gpu_cable_b_c,utc_epoch_ms
+1,1,boot,120,1,,,,,,,,,
+1,1,sample,1000,,53.4,18.0,42.1,6.3,37.2,20.1,,,
+1,2,boot,60,9,,,,,,,,,
+1,2,sample,900,,48.0,3.0,39.5,1.0,36.0,19.5,,,
+1,2,export_end,,,,,,,,,,,
 ```
 
 Values are one decimal place (temperatures °C, percentages for others). Missing sensor values are empty fields; boot/new-run/telemetry event/export-end rows have blank sensor fields. `reset_reason` is the numeric ESP-IDF enum result; for example, 1 means power-on reset and 9 brownout in the usual ESP32 IDF enum. Verify codes against the version of ESP-IDF on your build when diagnosing unusual resets.
@@ -160,4 +172,4 @@ use the selected unit. All readings transmitted by the service, safety checks,
 flash records, and CSV fields (`*_c`) remain in **0.1 degrees Celsius**.
 `getcsv` continues to return pure CSV unaffected by the unit setting.
 The service and display invalidate optional cable readings after **5 seconds**
-without a fresh Mini IPMI measurement; unavailable cable buttons do not appear.
+without a fresh Mini IPMI measurement; unavailable cable buttons do not appear; a fresh configured sensor fault is shown explicitly.

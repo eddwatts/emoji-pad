@@ -15,7 +15,7 @@ fn path()->io::Result<PathBuf>{
 }
 #[derive(Default)]
 struct Status{
-    state:String,serial:String,firmware:String,board:String,build:String,last:String,deck_sync:String,display:String,maintenance:String,storage:String,
+    state:String,serial:String,firmware:String,board:String,build:String,last:String,deck_sync:String,display:String,maintenance:String,storage:String,history:crate::cdc::HistoryState,
     update_id:u64,update_state:String,update_step:u8,update_percent:Option<u8>,
     boots:u32,uptime:u32,emoji:u64,buttons:u64,pages:u64,invalid:u64,connections:u64,
 }
@@ -42,6 +42,8 @@ impl Publisher{
         let epoch=self.actions.approval().map_or(0,|(_,epoch)|epoch);
         let text=format!("{}epoch={}\nactions={}\naction_completed={}\naction_failed={}\naction_dropped={}\naction_last={}\nobs={}\ndeck_sync={}\ndisplay={}\n",s.text(),epoch,if a.syncing{"Syncing — host actions paused".into()}else if a.armed{format!("Armed: {} bindings{}",a.count,if a.busy{" (running)"}else{""})}else{"Disarmed — approve from tray menu".into()},a.completed,a.failed,a.dropped,clean(&a.last),self.actions.obs.status(),clean(&s.deck_sync),clean(&s.display));
         let text=text+&format!("maintenance={}\nsd_storage={}\nupdate_id={}\nupdate_state={}\nupdate_step={}\nupdate_percent={}\n",clean(&s.maintenance),clean(&s.storage),s.update_id,s.update_state,s.update_step,s.update_percent.map_or(-1,i32::from))+self.actions.obs.catalogue_lines().as_ref()+&format!("audio_page={}\naudio_bytes={}\naudio_limit={}\naudio_cached={}\naudio_total={}\naudio_warm={}\n",a.audio.page,a.audio.bytes,a.audio.limit,a.audio.cached,a.audio.total,u8::from(a.audio.warm));
+        let mut text=text+&format!("stats_history_retention={}\nstats_history_busy={}\nstats_history_notice={}\n",s.history.retention,u8::from(s.history.busy),clean(&s.history.notice));
+        if s.state=="Connected — verified heartbeat active"{for day in &s.history.days{text.push_str(&format!("stats_history_day={day}\n"));}}
         if text==self.last{return Ok(());}
         let dir=self.path.parent().ok_or_else(||io::Error::other("Missing status folder"))?;
         fs::create_dir_all(dir)?;
@@ -59,7 +61,7 @@ impl Publisher{
         result
     }
 }
-struct Flags{options:Mutex<crate::device_options::Options>,enabled:AtomicBool,alive:AtomicBool,paused:AtomicBool,display_on:AtomicBool,phase:AtomicU8,generation:AtomicU64,hwnd:usize,actions:engine::Link,sync_enabled:Arc<AtomicBool>,update_busy:Arc<AtomicBool>,sd_requested:Arc<AtomicBool>,update:Mutex<Option<updater::Request>>}
+struct Flags{options:Mutex<crate::device_options::Options>,enabled:AtomicBool,alive:AtomicBool,paused:AtomicBool,display_on:AtomicBool,phase:AtomicU8,generation:AtomicU64,hwnd:usize,actions:engine::Link,sync_enabled:Arc<AtomicBool>,update_busy:Arc<AtomicBool>,sd_requested:Arc<AtomicBool>,history_requested:Arc<Mutex<Option<crate::cdc::HistoryRequest>>>,update:Mutex<Option<updater::Request>>}
 impl Flags{
     fn phase(&self,value:u8){
         if self.phase.swap(value,Ordering::AcqRel)!=value{unsafe{PostMessageW(self.hwnd as *mut std::ffi::c_void,ICON_CHANGED,0,0);}}
@@ -71,7 +73,7 @@ impl Controller{
         let p=path()?;let mut publisher=Publisher{path:p,last:String::new(),actions:actions.clone()};
         let status=Status{state:"Disabled — Connect EmojiPad in tray menu".into(),..Default::default()};
         publisher.publish(&status)?;
-        let flags=Arc::new(Flags{options:Mutex::new(crate::device_options::load()),enabled:AtomicBool::new(false),alive:AtomicBool::new(true),paused:AtomicBool::new(false),display_on:AtomicBool::new(true),phase:AtomicU8::new(0),generation:AtomicU64::new(0),hwnd,actions,sync_enabled:Arc::new(AtomicBool::new(crate::live_publish::auto_sync())),update_busy:Arc::new(AtomicBool::new(false)),sd_requested:Arc::new(AtomicBool::new(false)),update:Mutex::new(None)});
+        let flags=Arc::new(Flags{options:Mutex::new(crate::device_options::load()),enabled:AtomicBool::new(false),alive:AtomicBool::new(true),paused:AtomicBool::new(false),display_on:AtomicBool::new(true),phase:AtomicU8::new(0),generation:AtomicU64::new(0),hwnd,actions,sync_enabled:Arc::new(AtomicBool::new(crate::live_publish::auto_sync())),update_busy:Arc::new(AtomicBool::new(false)),sd_requested:Arc::new(AtomicBool::new(false)),history_requested:Arc::new(Mutex::new(None)),update:Mutex::new(None)});
         let (wake,rx)=mpsc::sync_channel(1);
         let f=flags.clone();
         let worker=thread::Builder::new().name("EmojiPad control HID".into()).spawn(move||run(&f,rx,publisher,status))?;
@@ -80,6 +82,14 @@ impl Controller{
     pub fn reload_options(&self){*self.flags.options.lock().unwrap()=crate::device_options::load();self.wake();}
     pub fn updating(&self)->bool{self.flags.update_busy.load(Ordering::Acquire)}
     pub fn refresh_sd(&self){if self.phase()==2&&!self.updating(){self.flags.sd_requested.store(true,Ordering::Release);}}
+    pub fn request_history(&self,epoch:u64,message:u32){
+        if self.phase()!=2||self.updating(){return}
+        let Some((serial,current))=self.flags.actions.approval() else{return};
+        if current!=epoch{return}
+        let Some((kind,value))=crate::stats_history::decode(message) else{return};
+        let mut pending=self.flags.history_requested.lock().unwrap();
+        if pending.is_none(){*pending=Some(crate::cdc::HistoryRequest{kind,value,serial,epoch});}
+    }
     pub fn request_update(&self,req:updater::Request)->Result<(),String>{
         let mut queue=self.flags.update.lock().unwrap();
         if req.epoch==0||self.updating()||self.phase()!=2||self.flags.actions.approval()!=Some((req.serial.clone(),req.epoch)){
@@ -108,7 +118,7 @@ impl Controller{
 impl Drop for Controller{
     fn drop(&mut self){self.flags.alive.store(false,Ordering::Release);self.flags.actions.disconnect();self.wake();if let Some(w)=self.worker.take(){let _=w.join();}}
 }
-fn set_state(s:&mut Status,p:&mut Publisher,state:String){s.state=state;let _=p.publish(s);}
+fn set_state(s:&mut Status,p:&mut Publisher,state:String){if state!="Connected — verified heartbeat active"{s.history=Default::default();}s.state=state;let _=p.publish(s);}
 fn wait_retry(flags:&Flags,rx:&Receiver<()>){
     if flags.active(){let _=rx.recv_timeout(Duration::from_secs(5));}
 }
@@ -291,7 +301,7 @@ fn connected(flags:&Flags,generation:u64,rx:&Receiver<()>,session:&mut hid::Sess
             }
         }
         if (ready||dirty)&&now.duration_since(last_flush)>=Duration::from_millis(500){
-            if let Some(w)=&decks{s.deck_sync=w.status();s.storage=w.storage();}
+            if let Some(w)=&decks{s.deck_sync=w.status();s.storage=w.storage();s.history=w.history();}
             if p.publish(s).is_ok(){dirty=false;last_flush=Instant::now();}
         }
         // Keep an outstanding read across timeouts; wake only for packets or heartbeat.
@@ -308,8 +318,8 @@ fn connected(flags:&Flags,generation:u64,rx:&Receiver<()>,session:&mut hid::Sess
                     let visible_reporting=protocol::reports_visible_page(&s.firmware);
                     session.send(protocol::configured_heartbeat(false,flags.options.lock().unwrap().standby,visible_reporting))?;
                     flags.actions.connect(&candidate.serial);
-                    decks=crate::deck_sync::Worker::new(candidate.clone(),flags.actions.clone(),flags.sync_enabled.clone(),flags.sd_requested.clone(),flags.update_busy.clone(),visible_reporting).ok();
-                    if let Some(w)=&decks{s.storage=w.storage();}else{s.deck_sync="Could not start deck sync worker".into();s.storage="SD reading unavailable — CDC worker did not start".into();}
+                    decks=crate::deck_sync::Worker::new(candidate.clone(),flags.actions.clone(),flags.sync_enabled.clone(),flags.sd_requested.clone(),flags.history_requested.clone(),flags.update_busy.clone(),visible_reporting).ok();
+                    if let Some(w)=&decks{s.storage=w.storage();s.history=w.history();}else{s.deck_sync="Could not start deck sync worker".into();s.storage="SD reading unavailable — CDC worker did not start".into();}
                     if !active(){flags.actions.disconnect();break;}
                     activate_at=Instant::now()+Duration::from_millis(350);flags.phase(2);ready=true;s.connections=s.connections.saturating_add(1);next_heartbeat=Instant::now()+Duration::from_millis(protocol::HEARTBEAT_MS);
                     s.last="Boot diagnostic received".into();set_state(s,p,"Connected — verified heartbeat active".into());

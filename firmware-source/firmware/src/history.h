@@ -5,7 +5,7 @@
 
 namespace pcstats {
 constexpr uint32_t HISTORY_WINDOW_MS = 12u * 60u * 60u * 1000u;
-constexpr uint32_t HISTORY_MIN_INTERVAL_MS = 2000u;
+constexpr uint32_t HISTORY_MIN_INTERVAL_MS = 1900u;
 constexpr size_t HISTORY_CAPACITY = HISTORY_WINDOW_MS / HISTORY_MIN_INTERVAL_MS + 1u;
 
 // One timestamp shared by six core and two optional cable readings. Allocation is supplied by

@@ -4,7 +4,6 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#include "telemetry_protocol.h"
 namespace pcstats_ext {
 constexpr uint8_t HOST=0xE5, CLOCK=0xE6, CABLES=0xE7, VERSION=1;
 constexpr size_t PACKET=16;
@@ -35,10 +34,11 @@ inline bool readClock(const uint8_t* p,size_t len,ClockSample& out) {
   if(ms<1577836800000ULL||ms>4102444800000ULL)return false; // 2020..2100 UTC
   out.epochMs=ms;return true;
 }
-struct CableSample { uint8_t valid=0; uint8_t sequence=0; uint16_t values[2]{}; uint32_t received=0; };
+struct CableSample { uint8_t valid=0; uint8_t faults=0; uint8_t sequence=0; uint16_t values[2]{}; uint32_t received=0; };
 inline bool readCables(const uint8_t* p,size_t len,CableSample& out){
   if(!p||len!=PACKET||p[0]!=CABLES||p[1]!=VERSION||(p[2]&~3u))return false;
-  CableSample next{};next.valid=p[2];next.sequence=p[3];
+  CableSample next{};next.valid=p[2];next.sequence=p[3];next.faults=p[8];
+  if((next.faults&~3u)||(next.valid&next.faults))return false;
   for(unsigned i=0;i<2;++i){
     const uint16_t x=uint16_t(p[4+2*i])|(uint16_t(p[5+2*i])<<8);
     if((next.valid&(1u<<i))&&x>1500)return false;
@@ -47,13 +47,4 @@ inline bool readCables(const uint8_t* p,size_t len,CableSample& out){
   out=next;return true;
 }
 inline bool fresh(uint32_t now,uint32_t then){return uint32_t(now-then)<5000u;}
-// Apply the two optional channels independently; leave the six core values intact.
-inline void applyCables(pad_telemetry::Sample& sample,const CableSample& cables,bool seen,uint32_t now) {
-  sample.valid &= 0x3fu;
-  sample.values[6]=sample.values[7]=0;
-  if(!seen||!fresh(now,cables.received))return;
-  for(unsigned i=0;i<2;++i)if(cables.valid&(1u<<i)){
-    sample.valid|=uint8_t(1u<<(6+i));sample.values[6+i]=cables.values[i];
-  }
-}
 } // namespace pcstats_ext

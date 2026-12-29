@@ -335,6 +335,10 @@ void begin() {
 }
 bool available() { return mounted; }
 bool idleForStats() { return mounted && !scanMode && !clearRequested && !saveCount && !restore.active && !corruptFilePending; }
+bool idleForEmergencyStats() {
+  return mounted && !scanMode && !clearRequested && !restore.active &&
+         !corruptFilePending && (!saveCount || !activeSave().file);
+}
 uint32_t freeSpaceMiB() { return freeMiB(); }
 bool clearing() { return clearRequested || scanMode == 2; }
 uint32_t removedCount() { return clearRemoved; }

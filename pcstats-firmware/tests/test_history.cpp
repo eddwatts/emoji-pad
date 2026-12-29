@@ -1,13 +1,14 @@
 #include "history.h"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 int main() {
   using namespace pcstats;
   HistoryEntry buffer[4]{};
   History h; h.attach(buffer, 4);
   pad_telemetry::Sample s{0x3f,1,{400,100,450,200,300,400}};
   h.record(s, 1000);
-  h.record(s, 1800); // fast stream coalesced
+  h.record(s, 1800); // fast stream coalesced (800 ms)
   assert(h.size()==1 && h.at(0).ms==1800);
   s.valid=0x01; s.values[0]=420;
   h.record(s, 2800);
@@ -31,6 +32,9 @@ int main() {
   assert(h.size()==0);
   History b; HistoryEntry flood[4]{}; b.attach(flood,4);
   for(uint32_t t=0;t<=2500;t+=100) b.record(s,t);
-  assert(b.size()==3 && b.at(0).ms==900 && b.at(1).ms==1900 && b.at(2).ms==2500);
+  assert(b.size()==3 && b.at(0).ms==800 && b.at(1).ms==1700 && b.at(2).ms==2500);
+  History jitter; HistoryEntry jitterBuffer[6]{}; jitter.attach(jitterBuffer,6);
+  for(uint32_t t: {0u,999u,1998u,2997u,3996u}) assert(jitter.record(s,t));
+  assert(jitter.size()==5);
   puts("History coalescing, fast-stream sampling, ring overwrite, selection, missing sensors and wrap passed");
 }

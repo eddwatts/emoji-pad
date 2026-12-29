@@ -5,7 +5,8 @@
 
 class StatusDashboard {
   lv_obj_t *root_=nullptr, *titles_[2]{}, *values_[6]{}, *arcs_[6]{},*cableText_[2]{}, *cableButtons_[2]{};
-  uint8_t shownCableMask_=0;
+  uint8_t shownCableMask_=0, shownFaults_=0;
+  bool shownWarning_=false;
   bool cableValid_[2]{};
   pcstats_units::TemperatureUnit unit_=pcstats_units::TemperatureUnit::Celsius;
   uint16_t cableValue_[2]{};
@@ -93,7 +94,7 @@ public:
     return root_;
   }
 
-  bool render(const pad_telemetry::Sample& sample,const pad_telemetry::Identities& ids,bool live) {
+  bool render(const pad_telemetry::Sample& sample,const pad_telemetry::Identities& ids,bool live,uint8_t faults=0,bool warning=false) {
     using namespace pad_telemetry;
     bool dirty=first_;
     const Identity empty{};
@@ -130,7 +131,7 @@ public:
       lv_obj_set_style_arc_color(arcs_[i],lv_color_hex(tint),LV_PART_INDICATOR);
       lv_arc_set_value(arcs_[i],valid?(v<1000?v:1000):0);
     }
-    const uint8_t shownCableMask=live?uint8_t((sample.valid>>6)&3u):0;
+    const uint8_t shownCableMask=live?uint8_t(((sample.valid>>6)&3u)|faults):0;
     if(first_||shownCableMask!=shownCableMask_){
       shownCableMask_=shownCableMask;
       const int count=(shownCableMask&1u)+((shownCableMask>>1)&1u);
@@ -147,17 +148,22 @@ public:
     for(unsigned i=0;i<2;++i){
       const bool available=live&&(sample.valid&(1u<<(6+i)));
       const uint16_t v=available?sample.values[6+i]:0;
-      if(first_||available!=cableValid_[i]||v!=cableValue_[i]){
+      if(first_||available!=cableValid_[i]||v!=cableValue_[i]||shownFaults_!=faults||shownWarning_!=warning){
         cableValid_[i]=available;cableValue_[i]=v;
-        if(available){
+        if(faults&(1u<<i)){
+          lv_label_set_text_fmt(cableText_[i],"%c FAULT",char('A'+i));
+          lv_obj_set_style_bg_color(cableButtons_[i],lv_color_hex(0xB94848),0);
+          lv_obj_remove_flag(cableButtons_[i],LV_OBJ_FLAG_HIDDEN);
+        }else if(available){
+          lv_obj_set_style_bg_color(cableButtons_[i],lv_color_hex(warning?0x9A6428:0x394355),0);
           const uint16_t shown=pcstats_units::displayTenths(v,unit_);
-          lv_label_set_text_fmt(cableText_[i],"%c %u.%u%c",char('A'+i),
+          lv_label_set_text_fmt(cableText_[i],warning?"%c ! %u.%u%c":"%c %u.%u%c",char('A'+i),
                                 unsigned(shown/10),unsigned(shown%10),pcstats_units::symbol(unit_));
           lv_obj_remove_flag(cableButtons_[i],LV_OBJ_FLAG_HIDDEN);
         }else lv_obj_add_flag(cableButtons_[i],LV_OBJ_FLAG_HIDDEN);
         dirty=true;
       }
     }
-    first_=false; return dirty;
+    shownFaults_=faults;shownWarning_=warning;first_=false; return dirty;
   }
 };

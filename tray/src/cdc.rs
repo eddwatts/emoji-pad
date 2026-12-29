@@ -39,7 +39,7 @@ impl Session{
             match self.file.read(&mut b){Ok(1)=>return Ok(b[0]),Ok(0)=>{},Ok(_)=>unreachable!(),Err(e)=>return Err(format!("CDC read: {e}"))}
         }Err("CDC reply timeout".into())
     }
-    fn raw(&mut self,op:u8,p:&[u8])->Result<Reply>{
+    fn packet(&mut self,op:u8,p:&[u8])->Result<(Reply,Vec<u8>)>{
         self.seq=self.seq.wrapping_add(1);let seq=self.seq;
         self.file.write_all(&frame(op,seq,p)).map_err(|e|format!("CDC write: {e}"))?;
         let deadline=Instant::now()+Duration::from_secs(5);
@@ -48,7 +48,25 @@ impl Session{
         if n!=4{return Err("CDC magic not found".into())}
         let mut reply=[0;28];reply[..4].copy_from_slice(b"EPD1");
         for v in &mut reply[4..]{*v=self.read_byte(deadline)?;}
-        decode(&reply,op,seq)
+        let bytes=u32_at(&reply,12);
+        if !(12..=4108).contains(&bytes){return Err("Invalid CDC reply length".into())}
+        // Validate the command, sequence and reserved fields before reading data.
+        reply[12..16].copy_from_slice(&12u32.to_le_bytes());
+        let r=decode(&reply,op,seq)?;
+        let mut data=vec![0u8;(bytes-12) as usize];let mut offset=0;
+        while offset<data.len(){
+            if Instant::now()>=deadline{return Err("CDC data timeout".into())}
+            offset+=self.file.read(&mut data[offset..]).map_err(|e|format!("CDC data read: {e}"))?;
+        }
+        Ok((r,data))
+    }
+    fn raw(&mut self,op:u8,p:&[u8])->Result<Reply>{
+        let(r,data)=self.packet(op,p)?;if !data.is_empty(){return Err("Unexpected CDC payload".into())}Ok(r)
+    }
+    fn history_data(&mut self,op:u8,p:&[u8])->Result<Vec<u8>>{
+        let(r,data)=self.packet(op,p)?;
+        if r.status!=0||r.value as usize!=data.len()||r.extra!=crc32(&data){return Err(format!("History response rejected or CRC mismatch ({})",r.status))}
+        Ok(data)
     }
     fn cmd(&mut self,op:u8,p:&[u8])->Result<Reply>{let r=self.raw(op,p)?;if r.status!=0{return Err(format!("CDC opcode {op:#04x} rejected: {}",r.status))}Ok(r)}
     fn claim(&mut self)->Result<()> {self.claimed=true;let h=self.cmd(1,&[])?;if h.extra<480*232*2||h.extra>1024*1024{return Err("Unexpected CDC maximum asset size".into())}self.max=h.extra;self.cmd(0x13,&[])?;Ok(())}
@@ -118,4 +136,81 @@ pub fn read_storage(candidate:&Candidate,active:&impl Fn()->bool)->Result<Storag
     assert!(sd_values(&card,Some(&Reply{status:0,value:7501,extra:7500})).is_err());
     assert!(sd_values(&card,Some(&Reply{status:0,value:10,extra:6000})).is_err());
     assert!(sd_values(&Reply{status:0,value:2,extra:0},None).is_err());
+}
+
+
+// History transfers run only on the existing verified deck worker.
+#[derive(Clone,Default)]
+pub struct HistoryState{pub days:Vec<u32>,pub retention:u32,pub notice:String,pub busy:bool}
+#[derive(Clone)]
+pub struct HistoryRequest{pub kind:u32,pub value:u32,pub serial:String,pub epoch:u64}
+pub fn history(candidate:&Candidate,request:&HistoryRequest,state:&mut HistoryState,active:&impl Fn()->bool,progress:&impl Fn(u32))->Result<()>{
+    use crate::stats_history as h;
+    let deadline=Instant::now()+Duration::from_secs(240);
+    let check=||if active()&&Instant::now()<deadline{Ok(())}else{Err("History request cancelled or timed out".to_string())};
+    check()?;let mut c=Session::open(candidate)?;check()?;c.claim()?;
+    let caps=c.cmd(0x18,&[])?.value;
+    if caps&32==0{return Err("Update the full EmojiPad firmware to 10.17.5 or later".into())}
+    if matches!(request.kind,3|4){
+        check()?;c.cmd(0x25,&u32::from(request.kind==4).to_le_bytes()).map_err(|e|format!("Baseline needs both live, healthy cable sensors (or clear): {e}"))?;
+        c.release()?;check()?;
+        state.notice=if request.kind==3{"Cable baseline saved".into()}else{"Cable baseline cleared".into()};return Ok(())
+    }
+    check()?;let retention=c.cmd(0x20,&[])?.value;
+    if !h::valid_retention(retention){return Err("Unexpected retention response".into())}
+    state.retention=retention;
+    if caps&64!=0&&matches!(request.kind,0|1){
+        // Updated 10.17.5 firmware supports an explicit, bounded flush.
+        // Older 10.17.5 previews keep their read-only snapshot behaviour.
+        let mut complete=false;
+        for _ in 0..=256{
+            check()?;let remaining=c.cmd(0x26,&[])?.value;
+            if remaining>256{return Err("Invalid history flush response".into())}
+            if remaining==0{complete=true;break;}
+        }
+        if !complete{return Err("History buffer still busy; retry refresh/download".into())}
+    }
+    match request.kind{
+        0=>{},
+        1=>{
+            let day=request.value;
+            if !h::valid_day(day){return Err("Invalid recording date".into())}
+            let bytes=c.cmd(0x22,&day.to_le_bytes())?.value as usize;
+            if bytes<h::HEADER.len()||bytes>h::MAX_BYTES{return Err("Recording unavailable or too large".into())}
+            let mut data=Vec::with_capacity(bytes);let mut last_percent=0;progress(0);
+            while data.len()<bytes{
+                check()?;let len=(bytes-data.len()).min(4096);
+                let mut p=Vec::new();for v in [day,data.len() as u32,len as u32]{p.extend_from_slice(&v.to_le_bytes());}
+                let chunk=c.history_data(0x23,&p)?;
+                if chunk.len()!=len{return Err("History chunk length mismatch".into())}
+                data.extend_from_slice(&chunk);
+                let percent=(data.len()*100/bytes) as u32;
+                if percent>=last_percent+5||percent==100{progress(percent);last_percent=percent;}
+            }
+            if !h::validate_csv(&data,day){return Err("CSV has invalid or incomplete rows; original retained on SD".into())}
+            check()?;c.release()?;check()?;
+            let base=crate::decks::root()?;let dir=base.parent().ok_or("Data folder unavailable")?.join("stats-history");
+            std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+            use std::os::windows::fs::MetadataExt;
+            let meta=std::fs::symlink_metadata(&dir).map_err(|e|e.to_string())?;
+            if !meta.is_dir()||meta.file_attributes()&0x400!=0{return Err("History destination is not an ordinary folder".into())}
+            let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
+            let path=dir.join(format!("EmojiPad-{}-{}-{nonce}.csv",h::date(day),candidate.serial));
+            let temp=path.with_extension("partial");
+            let mut file=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e|e.to_string())?;
+            let result=file.write_all(&data).and_then(|_|file.sync_all());drop(file);
+            if let Err(e)=result.and_then(|_|std::fs::rename(&temp,&path)){let _=std::fs::remove_file(&temp);return Err(e.to_string())}
+            state.notice=format!("Downloaded {} ({} bytes). Open recordings folder.",h::date(day),bytes);return Ok(())
+        },
+        2=>{if !h::valid_retention(request.value){return Err("Invalid retention".into())}check()?;c.cmd(0x24,&request.value.to_le_bytes())?;state.retention=request.value;},
+        _=>return Err("Invalid history request".into())
+    }
+    check()?;let raw=c.history_data(0x21,&[])?;
+    if raw.len()%4!=0||raw.len()>256{return Err("Invalid date listing".into())}
+    let mut days=Vec::new();for d in raw.chunks_exact(4){let day=u32_at(d,0);if !h::valid_day(day){return Err("Invalid day in listing".into())}days.push(day);}
+    days.sort_unstable_by(|a,b|b.cmp(a));days.dedup();
+    c.release()?;check()?;
+    state.days=days;
+    state.notice=match request.kind{2=>format!("Retention set to {} UTC days. Refresh after old files are pruned.",state.retention),_=>format!("{} recording day(s) available",state.days.len())};
+    Ok(())
 }

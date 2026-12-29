@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem="windows")]
+#[path="../../shared/stats_history.rs"] mod stats_history;
 mod model;
 #[path="../../shared/decks.rs"] mod decks;
 mod deck_view;
@@ -154,6 +155,37 @@ The installer includes firmware {version} for your board. Review the upgrade now
             u.set_maintenance_notice("Could not request bundled update; start the matching tray.".into());
         }
     })
+}
+fn history_session(t:&onboarding::Ticket)->String{format!("{}:{}:{}",t.serial,t.epoch,t.tray_pid)}
+fn history_refresh(ui:&Studio,s:&device_status::Snapshot){
+    let session=s.ticket().map_or_else(String::new,|t|history_session(&t));
+    let changed=ui.get_history_session().as_str()!=session.as_str();
+    ui.set_history_session(session.as_str().into());
+    ui.set_history_ready(!session.is_empty()&&s.update_state!="active");
+    ui.set_history_busy(s.history_busy);
+    let dates:Vec<String>=s.history_days.iter().map(|&d|stats_history::date(d)).collect();
+    if changed||!same_choices(ui.get_history_dates(),&dates){
+        ui.set_history_dates(ModelRc::new(VecModel::from(dates.iter().map(|s|slint::SharedString::from(s.as_str())).collect::<Vec<_>>())));
+        ui.set_history_index(if dates.is_empty(){-1}else{0});
+    }
+    let retention=if stats_history::valid_retention(s.history_retention){format!("{} day(s)",s.history_retention)}else{"Unknown".into()};
+    let retention_changed=ui.get_history_retention().as_str()!=retention.as_str();
+    ui.set_history_retention(retention.into());
+    if (changed||retention_changed)&&stats_history::valid_retention(s.history_retention){ui.set_retention_index(match s.history_retention{1=>0,30=>2,_=>1});}
+    ui.set_history_notice(if session.is_empty(){"Connect a verified EmojiPad.".into()}else if s.history_notice.is_empty(){"Refresh to list daily recordings.".into()}else{s.history_notice.as_str().into()});
+}
+fn send_history(ui:&Studio,ticket:&onboarding::Ticket,kind:u32,value:u32){
+    if device_status::read().ok().and_then(|s|s.ticket()).as_ref()!=Some(ticket){ui.set_history_notice("Device changed; refresh first.".into());return}
+    let Some(message)=stats_history::encode(kind,value)else{return};
+    let h=unsafe{FindWindowW(wide(onboarding::CLASS).as_ptr(),ptr::null())};
+    if h.is_null()||unsafe{PostMessageW(h,stats_history::MESSAGE,ticket.epoch as usize,message as isize)}==0{
+        ui.set_history_notice("Could not contact the verified tray.".into());
+    }else{ui.set_history_notice("Request queued…".into());}
+}
+fn history_snapshot(ui:&Studio)->Option<(device_status::Snapshot,onboarding::Ticket)>{
+    let s=device_status::read().ok()?;let ticket=s.ticket()?;
+    if s.history_busy||s.update_state=="active"||history_session(&ticket)!=ui.get_history_session().as_str(){return None}
+    Some((s,ticket))
 }
 fn device_refresh(ui:&Studio,s:&device_status::Snapshot){
     if ui.get_page()!=4{return;}
@@ -323,6 +355,23 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let h=unsafe{FindWindowW(wide(onboarding::CLASS).as_ptr(),ptr::null())};
         if h.is_null()||unsafe{PostMessageW(h,0x8052,0,0)}==0{u.set_sd_storage("Could not request SD reading.".into());}
     }});}
+    {let w=ui.as_weak();ui.on_history_refresh(move||{if let Some(u)=w.upgrade(){if !dialog::busy(){if let Some((_,t))=history_snapshot(&u){send_history(&u,&t,0,0);}}}});}
+    {let w=ui.as_weak();ui.on_history_download(move|date|{if let Some(u)=w.upgrade(){if !dialog::busy(){if let Some((s,t))=history_snapshot(&u){
+        if let Some(day)=s.history_days.iter().copied().find(|&d|stats_history::date(d)==date.as_str()){send_history(&u,&t,1,day);}
+    }}}});}
+    {let w=ui.as_weak();ui.on_history_apply(move|index|{if let Some(u)=w.upgrade(){if dialog::busy(){return}
+        let Some((s,t))=history_snapshot(&u)else{return};
+        let days=match index{0=>1,1=>7,2=>30,_=>return};
+        if !stats_history::valid_retention(s.history_retention)||days==s.history_retention{return}
+        if days<s.history_retention{
+            dialog::confirm(&u,"Reduce SD history?","Older daily CSV files will be permanently removed after the next valid UTC time anchor. Download important recordings first.","Apply retention",true,move|u|send_history(u,&t,2,days));
+        }else{send_history(&u,&t,2,days);}
+    }});}
+    {let w=ui.as_weak();ui.on_history_baseline(move|clear|{if let Some(u)=w.upgrade(){if dialog::busy(){return}
+        let Some((_,t))=history_snapshot(&u)else{return};
+        dialog::confirm(&u,if clear{"Clear cable baseline?"}else{"Calibrate cable baseline?"},if clear{"Restore the default 15 C difference threshold."}else{"Save the current A/B difference. Both cable sensors must be live and healthy."},"Confirm",false,move|u|send_history(u,&t,if clear{4}else{3},0));
+    }});}
+    {let w=ui.as_weak();ui.on_history_folder(move||{if let Some(u)=w.upgrade(){if let Err(e)=maintenance::open_history_folder(){u.set_history_notice(e.into());}}});}
     // First-time setup is intentionally separate from normal firmware update.
     {let w=ui.as_weak();ui.on_provision_device(move||{if let Some(u)=w.upgrade(){if dialog::busy(){return}
         let h=unsafe{FindWindowW(wide(onboarding::CLASS).as_ptr(),ptr::null())};
@@ -501,13 +550,15 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     {let (w,timer,tx)=(ui.as_weak(),timer.clone(),tx.clone());ui.on_navigate(move|page|{
         if let Some(u)=w.upgrade(){
             if u.get_profile_import_busy()||dialog::busy(){return}
-            u.set_page(page.clamp(0,5)); timer.stop();
+            u.set_page(page.clamp(0,6)); timer.stop();
             if page==2{
                 request(&u,&tx);let(w,tx)=(w.clone(),tx.clone());
                 timer.start(TimerMode::Repeated,Duration::from_secs(2),move||{if let Some(u)=w.upgrade(){request(&u,&tx);}});
             }else if page==3{
                 load_connection_settings(&u);
                 u.set_display_mode(display_settings::load().label().into());u.set_display_notice("".into());u.set_audio_limit(format!("{} MiB",audio_settings::load()).into());u.set_audio_notice("".into());
+            }else if page==6{
+                let status=device_status::read().unwrap_or_default();history_refresh(&u,&status);
             }else if page==4{
                 let result=device_status::read();
                 update_refresh(&u,&result);
@@ -528,6 +579,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             update_refresh(&u,&result);
             let status=result.unwrap_or_else(|e|device_status::Snapshot{state:format!("Status unavailable: {e}"),..Default::default()});
             if u.get_page()==4{device_refresh(&u,&status);}
+            if u.get_page()==6{history_refresh(&u,&status);}
             if u.get_page()==3{apply_obs_catalogue(&u,&status);}
             dialog::poll(&u);dialog::result(&u);
             if u.get_deck_loaded()&&!dialog::busy(){u.invoke_check_onboarding();}
