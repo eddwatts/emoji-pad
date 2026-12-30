@@ -103,6 +103,10 @@ var
   ExistingFull: Boolean;
   DowngradeConfirmed: Boolean;
   LegacyApproved: Boolean;
+  NamePage: TInputQueryWizardPage;
+  NameQueryOk, NameRequested, NameNewer: Boolean;
+  SavedDisplayName, InitialDisplayName, SelectedDisplayName: String;
+
 
 { Numeric release comparison, not lexicographic. Reject unexpected formats. }
 function VersionNumber(const Value: String): Int64;
@@ -134,6 +138,8 @@ begin
   end;
 end;
 
+procedure InitFriendlyName(); forward;
+
 procedure InitializeWizard();
 var
   Prior, Current: Int64;
@@ -159,6 +165,7 @@ begin
     WizardForm.WelcomeLabel2.Caption := 'Installed version: ' + InstalledVersion + #13#10 +
       'Installer version: {#AppVersion}' + #13#10#13#10 +
       'Your saved decks and settings will be retained. The separately installed shared service is kept or upgraded if necessary.';
+  InitFriendlyName();
 end;
 
 { Shared by install, upgrade and uninstall. Inno 7 changed Exec's WOW64
@@ -171,6 +178,8 @@ begin
   else Log(S);
   if Pos('EMOJIPAD_ERROR: ', S) = 1 then
     ManagerError := Copy(S, Length('EMOJIPAD_ERROR: ') + 1, 1200);
+  if Pos('PCSTATS_DISPLAY_NAME:', S) = 1 then
+    SavedDisplayName := Trim(Copy(S, Length('PCSTATS_DISPLAY_NAME:') + 1, 100));
   if Pos('PCSTATS_ERROR: ', S) = 1 then
     ManagerError := Copy(S, Length('PCSTATS_ERROR: ') + 1, 1200);
   ManagerTail := ManagerTail + #13#10 + S;
@@ -183,6 +192,7 @@ var
   ShellPath, Arguments: String;
 begin
   ManagerError := '';
+  SavedDisplayName := '';
   ManagerTail := '';
   ManagerDetail := '';
   ExitCode := -1;
@@ -232,6 +242,94 @@ begin
     end;
 end;
 
+function NormalizeDisplayName(const Value: String; var Name: String): Boolean;
+var I: Integer; C: Char; AlphaNum: Boolean;
+begin
+  Result := False;
+  Name := Trim(Value);
+  if Length(Name) > 36 then exit;
+  for I := 1 to Length(Name) do
+  begin
+    C := Name[I];
+    if C = ' ' then C := '-';
+    AlphaNum := ((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
+      ((C >= '0') and (C <= '9'));
+    if (I = 1) and not AlphaNum then exit;
+    if not AlphaNum and (C <> '-') and (C <> '_') then exit;
+    Name[I] := C;
+  end;
+  Result := True;
+end;
+
+procedure CreateNamePage();
+begin
+  NamePage := CreateInputQueryPage(wpWelcome, 'PC display name',
+    'Choose how this computer appears on your status displays',
+    'Use the default Windows computer name or enter a friendly name. Spaces become hyphens. Leave blank to use the Windows computer name automatically.');
+  NamePage.Add('Display name:', False);
+  if not NormalizeDisplayName(GetEnv('COMPUTERNAME'), InitialDisplayName) then
+    InitialDisplayName := 'PC';
+  if InitialDisplayName = '' then InitialDisplayName := 'PC';
+  NamePage.Values[0] := InitialDisplayName;
+end;
+
+function ReadNamePage(): Boolean;
+begin
+  Result := NormalizeDisplayName(NamePage.Values[0], SelectedDisplayName);
+  if Result then
+  begin
+    NamePage.Values[0] := SelectedDisplayName;
+    NameRequested := SelectedDisplayName <> InitialDisplayName;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID = NamePage.ID then
+  begin
+    Result := ReadNamePage();
+    if not Result then
+      MsgBox('Enter up to 36 letters, numbers, spaces, hyphens or underscores, starting with a letter or number. Blank uses the Windows name.', mbError, MB_OK);
+  end;
+end;
+
+procedure InitFriendlyName();
+var Code: Integer; Script: String;
+begin
+  CreateNamePage();
+  NameQueryOk := True;
+  if WizardSilent then exit;
+  if not FileExists(ExpandConstant('{tmp}\SharedServiceManager.ps1')) then ExtractTemporaryFile('SharedServiceManager.ps1');
+  Script := ExpandConstant('{tmp}\SharedServiceManager.ps1');
+  if CompareText(GetSHA256OfFile(Script), '{#SharedManagerHash}') <> 0 then
+  begin
+    NameQueryOk := False;
+    exit;
+  end;
+  NameQueryOk := Manager(Script, '-Mode QueryDisplayName -TargetVersion {#SharedSensorVersion}', Code);
+  NameNewer := NameQueryOk and (Code = 10);
+  NameQueryOk := NameQueryOk and ((Code = 0) or NameNewer);
+  if NameQueryOk and (SavedDisplayName <> '') then
+  begin
+    InitialDisplayName := SavedDisplayName;
+    NamePage.Values[0] := InitialDisplayName;
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = NamePage.ID) and NameNewer;
+end;
+
+function NameArgs(): String;
+begin
+  Result := '';
+  if NameRequested then
+    if SelectedDisplayName = '' then Result := ' /USEWINDOWSNAME'
+    else Result := ' /DISPLAYNAME="' + SelectedDisplayName + '"';
+end;
+
 function SharedPreflight(): String;
 var Code: Integer; Args, Script: String;
 begin
@@ -241,8 +339,8 @@ begin
     Result := 'Unable to check existing shared service. ' + ManagerDetail;
     exit;
   end;
-  if Code = 10 then exit;
-  if Code <> 0 then
+  if (Code = 10) and not NameRequested then exit;
+  if (Code <> 0) and (Code <> 10) then
   begin
     Result := 'Shared service check refused. ' + ManagerDetail;
     exit;
@@ -258,7 +356,7 @@ begin
       exit;
     end;
   end;
-  ExtractTemporaryFile('SharedServiceManager.ps1');
+  if not FileExists(ExpandConstant('{tmp}\SharedServiceManager.ps1')) then ExtractTemporaryFile('SharedServiceManager.ps1');
   Script := ExpandConstant('{tmp}\SharedServiceManager.ps1');
   if CompareText(GetSHA256OfFile(Script), '{#SharedManagerHash}') <> 0 then
   begin
@@ -276,6 +374,17 @@ var
   Code: Integer;
 begin
   Result := '';
+  if not NameQueryOk then
+  begin
+    Result := 'Could not safely read the PC display name. Review the setup log.';
+    exit;
+  end;
+  if not WizardSilent and not NameNewer then
+    if not ReadNamePage() then
+    begin
+      Result := 'Invalid PC display name.';
+      exit;
+    end;
   if ExistingFull and not WizardIsComponentSelected('desktop') then
   begin
     Result := 'This PC already has the full suite. Select Full EmojiPad to update it. To switch to service-only, uninstall the full suite first (your saved data is kept).';
@@ -379,11 +488,11 @@ begin
   begin
     if not Manager(ExpandConstant('{app}\setup\Manage-Install.ps1'), '-Mode SharedServiceStatus -TargetVersion {#SharedSensorVersion}', Code) then
       RaiseException('Could not recheck the shared service. ' + ManagerDetail);
-    if Code = 10 then
+    if (Code = 10) and not NameRequested then
       Log('Existing shared service is current or newer; no downgrade or restart.')
     else
     begin
-      if Code <> 0 then RaiseException('Shared service check refused. ' + ManagerDetail);
+      if (Code <> 0) and (Code <> 10) then RaiseException('Shared service check refused. ' + ManagerDetail);
       CpuMode := PawnMode();
       WizardForm.StatusLabel.Caption := 'Installing the independent PC Stats Sensor Service...';
       ExtractTemporaryFile('PCStatsSensorServiceSetup.exe');
@@ -393,6 +502,7 @@ begin
       Args := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="' + ExpandConstant('{app}\setup\shared-service-install.log') + '"';
       if CpuMode = 'native' then Args := Args + ' /CPUMODE=NATIVE';
       if LegacyApproved then Args := Args + ' /MIGRATELEGACY';
+      Args := Args + NameArgs();
       if not Exec(SetupFile, Args, ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
         RaiseException('Could not start the shared Sensor Service installer.')
       else if Code <> 0 then

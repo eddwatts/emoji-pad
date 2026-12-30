@@ -76,6 +76,16 @@ if($Mode -eq 'SharedServiceStatus'){
         $installed=Numeric-Version ((Get-Item -LiteralPath $p).VersionInfo.FileVersion)
         $target=Numeric-Version $TargetVersion
         if($installed -ge $target -and $current.State -eq 'Running' -and $current.ProcessId){
+            if($installed -eq $target){
+                # Missing DelayedAutoStart is normal. Ask the canonical
+                # installer to repair startup policy in place if needed.
+                $reg=Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\PCStatsSensorService' -ErrorAction Stop
+                $delayed=$reg.PSObject.Properties['DelayedAutoStart']
+                if($current.StartMode -ne 'Auto' -or ($null -ne $delayed -and $delayed.Value -ne 0)){
+                    Write-Output 'Shared service startup policy needs correction by its installer.'
+                    exit 0
+                }
+            }
             Write-Output "Shared service $installed already running; keep it."
             exit 10
         }
